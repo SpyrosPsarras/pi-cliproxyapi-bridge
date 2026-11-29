@@ -1,0 +1,16 @@
+schema: spec-driven
+
+context: |
+  pi-bridge is a native CLIProxyAPI v8 plugin (Go, cgo c-shared .so, C ABI 1) that
+  serves the Pi extension pi-cliproxyapi: the model catalogue (`well-known`) and
+  per-account provider quota (`usage`) as plugin resource routes under
+  /v0/resource/plugins/pi-bridge/, authenticated with an ordinary CLIProxyAPI key.
+  Contract v1 must stay byte-compatible; new fields go to contract v2 only.
+  Stack: Go 1.26, github.com/router-for-me/CLIProxyAPI/v8 SDK, no external deps
+  beyond the SDK. Build with ./build.sh (Docker golang:1.26-bookworm).
+  Checks: go vet ./... && go test -count=1 ./...
+  Deployed on a single production CLIProxyAPI host that the owner uses for all
+  model traffic: a broken plugin cuts the owner off, so every change must load
+  cleanly next to anthropic-rewrite and decision, and is deployed as a versioned
+  file (pi-bridge-v<version>.so + store.version) with a host restart.
+  Conventional Commits, English code and docs.

@@ -15,6 +15,8 @@ const (
 type authenticatedClient struct {
 	KeyHint     string
 	Permissions []string
+	// key identifies the client key for the session ledger.
+	key keyDigest
 }
 
 func (c authenticatedClient) allows(permission string) bool {
@@ -51,7 +53,7 @@ func authenticate(cfg pluginConfig, knownKeys []string, headers http.Header) (au
 	if cfg.ShowExtraAnalytics {
 		permissions = append(permissions, permissionAnalytics)
 	}
-	return authenticatedClient{KeyHint: maskKey(token), Permissions: permissions}, true
+	return authenticatedClient{KeyHint: maskKey(token), Permissions: permissions, key: digestKey(token)}, true
 }
 
 // isKnownKey reports whether the token is one of the keys CLIProxyAPI accepts.

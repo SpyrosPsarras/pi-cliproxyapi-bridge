@@ -39,10 +39,24 @@ static const cliproxy_host_api* stored_host;
 static void store_host_api(const cliproxy_host_api* host) {
 	stored_host = host;
 }
+
+static int call_host_api(const char* method, const uint8_t* request, size_t request_len, cliproxy_buffer* response) {
+	if (stored_host == NULL || stored_host->call == NULL) {
+		return 1;
+	}
+	return stored_host->call(stored_host->host_ctx, method, request, request_len, response);
+}
+
+static void free_host_buffer(void* ptr, size_t len) {
+	if (stored_host != NULL && stored_host->free_buffer != NULL && ptr != NULL) {
+		stored_host->free_buffer(ptr, len);
+	}
+}
 */
 import "C"
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -50,7 +64,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -60,7 +74,13 @@ import (
 
 const (
 	pluginName    = "pi-bridge"
-	pluginVersion = "0.10.0"
+	pluginVersion = "0.11.0"
+
+	// pluginSchemaVersion is pinned rather than taken from the SDK, so an SDK
+	// bump never silently changes how the host talks to the plugin. 6 is the
+	// first schema whose management JSON responses are passed through without
+	// HTML escaping; nothing newer gates a capability this plugin declares.
+	pluginSchemaVersion = pluginabi.SchemaVersionRawManagementResponse
 
 	routePanel        = "/panel"
 	routeCapabilities = "/capabilities"
@@ -109,6 +129,8 @@ type registration struct {
 type registrationCapabilities struct {
 	UsagePlugin   bool `json:"usage_plugin"`
 	ManagementAPI bool `json:"management_api"`
+	// ModelRouter resolves family aliases such as "opus" for every client.
+	ModelRouter bool `json:"model_router"`
 }
 
 type managementRegistrationResponse struct {
@@ -118,19 +140,37 @@ type managementRegistrationResponse struct {
 
 // ---- plugin state ----
 
+// pluginState is one configuration generation: the parsed config and the
+// caches built from it. It is replaced as a whole on reconfiguration and read
+// with a single atomic load, so a request never mixes an old config with a new
+// cache, and the hot model.route path takes no lock at all.
+type pluginState struct {
+	cfg pluginConfig
+	err error
+	// cache holds the rendered usage and well-known documents.
+	cache *ttlCache
+}
+
+func newPluginState(cfg pluginConfig, err error) *pluginState {
+	return &pluginState{cfg: cfg, err: err, cache: newTTLCache()}
+}
+
 var (
-	stateMu    sync.RWMutex
-	config     = defaultConfig()
-	configErr  error
-	usageCache = newTTLCache()
-	capCache   = newTTLCache()
+	state      atomic.Pointer[pluginState]
 	refreshers = newRateLimiter()
 )
 
+func init() {
+	state.Store(newPluginState(defaultConfig(), nil))
+}
+
+func currentState() *pluginState {
+	return state.Load()
+}
+
 func currentConfig() (pluginConfig, error) {
-	stateMu.RLock()
-	defer stateMu.RUnlock()
-	return config, configErr
+	st := currentState()
+	return st.cfg, st.err
 }
 
 func main() {}
@@ -149,25 +189,41 @@ func cliproxy_plugin_init(host *C.cliproxy_host_api, plugin *C.cliproxy_plugin_a
 }
 
 //export cliproxyPluginCall
-func cliproxyPluginCall(method *C.char, request *C.uint8_t, requestLen C.size_t, response *C.cliproxy_buffer) C.int {
+func cliproxyPluginCall(method *C.char, request *C.uint8_t, requestLen C.size_t, response *C.cliproxy_buffer) (rc C.int) {
 	if response != nil {
 		response.ptr = nil
 		response.len = 0
 	}
+	// pluginCall recovers handler panics; this catches the cgo shim itself.
+	defer func() {
+		if r := recover(); r != nil {
+			writeResponse(response, errorEnvelope("plugin_panic", fmt.Sprintf("recovered from panic: %v", r)))
+			rc = 1
+		}
+	}()
 	if method == nil {
 		writeResponse(response, errorEnvelope("invalid_method", "method is required"))
 		return 1
 	}
-	var requestBytes []byte
-	if request != nil && requestLen > 0 {
-		requestBytes = C.GoBytes(unsafe.Pointer(request), C.int(requestLen))
-	}
-	raw, err := handleMethod(C.GoString(method), requestBytes)
-	if err != nil {
-		writeResponse(response, errorEnvelope("plugin_error", err.Error()))
+	name := C.GoString(method)
+	raw, failed := pluginCall(name, uint64(requestLen), func(n int) []byte {
+		if request == nil {
+			return nil
+		}
+		if name == pluginabi.MethodModelRoute {
+			// Every inference request is routed through here. The router
+			// reads one string from the envelope and copies it, so it gets a
+			// view of the host buffer, valid for this call, instead of a copy
+			// of the whole request body.
+			return unsafe.Slice((*byte)(unsafe.Pointer(request)), n)
+		}
+		// n is bounded by envelopeLimit, which fits a C.int.
+		return C.GoBytes(unsafe.Pointer(request), C.int(n))
+	})
+	writeResponse(response, raw)
+	if failed {
 		return 1
 	}
-	writeResponse(response, raw)
 	return 0
 }
 
@@ -194,6 +250,7 @@ func handleMethod(method string, request []byte) ([]byte, error) {
 			_ = json.Unmarshal(request, &record)
 		}
 		recordTokenUsage(record)
+		sessions.observe(record)
 		return okEnvelope(struct{}{})
 
 	case pluginabi.MethodManagementRegister:
@@ -234,6 +291,9 @@ func handleMethod(method string, request []byte) ([]byte, error) {
 	case pluginabi.MethodManagementHandle:
 		return handleResourceRequest(request)
 
+	case pluginabi.MethodModelRoute:
+		return handleModelRoute(request)
+
 	default:
 		return errorEnvelope("unknown_method", "unknown method: "+method), nil
 	}
@@ -245,20 +305,13 @@ func applyLifecycleConfig(request []byte) {
 		_ = json.Unmarshal(request, &lifecycle)
 	}
 	parsed, err := parseConfig(lifecycle.ConfigYAML)
-
-	stateMu.Lock()
-	defer stateMu.Unlock()
 	if err != nil {
 		// Fail closed: keep no client keys so every request is refused until
 		// the operator fixes the configuration.
-		config = defaultConfig()
-		configErr = err
+		state.Store(newPluginState(defaultConfig(), err))
 		return
 	}
-	config = parsed
-	configErr = nil
-	usageCache = newTTLCache()
-	capCache = newTTLCache()
+	state.Store(newPluginState(parsed, nil))
 }
 
 // keyCheckboxFields declares one checkbox per API key the proxy accepts, so the
@@ -315,7 +368,7 @@ func pluginRegistration() registration {
 	)
 
 	return registration{
-		SchemaVersion: pluginabi.SchemaVersion,
+		SchemaVersion: pluginSchemaVersion,
 		Metadata: pluginapi.Metadata{
 			Name:             pluginName,
 			Version:          pluginVersion,
@@ -323,7 +376,7 @@ func pluginRegistration() registration {
 			GitHubRepository: "https://github.com/abix5/pi-cliproxyapi",
 			ConfigFields:     fields,
 		},
-		Capabilities: registrationCapabilities{UsagePlugin: true, ManagementAPI: true},
+		Capabilities: registrationCapabilities{UsagePlugin: true, ManagementAPI: true, ModelRouter: true},
 	}
 }
 
@@ -343,8 +396,9 @@ func handleResourceRequest(raw []byte) ([]byte, error) {
 		return okEnvelope(panelResponse())
 	}
 
-	cfg, cfgErr := currentConfig()
-	if cfgErr != nil {
+	st := currentState()
+	cfg := st.cfg
+	if st.err != nil {
 		return okEnvelope(jsonResponse(http.StatusServiceUnavailable, map[string]string{"error": "plugin configuration is invalid"}))
 	}
 
@@ -367,9 +421,9 @@ func handleResourceRequest(raw []byte) ([]byte, error) {
 	case strings.HasSuffix(req.Path, routeCapabilities):
 		return handleCapabilities(cfg, client, contractFrom(req.Headers))
 	case strings.HasSuffix(req.Path, routeUsage):
-		return handleUsage(cfg, client, req.Query, contractFrom(req.Headers))
+		return handleUsage(st, client, req.Query, contractFrom(req.Headers))
 	case strings.HasSuffix(req.Path, routeWellKnown):
-		return handleWellKnown(cfg, req.Query, contractFrom(req.Headers))
+		return handleWellKnown(st, req.Query, contractFrom(req.Headers))
 	default:
 		return okEnvelope(jsonResponse(http.StatusNotFound, map[string]string{"error": "not found"}))
 	}
@@ -443,7 +497,8 @@ func handleCapabilities(cfg pluginConfig, client authenticatedClient, contract i
 	return okEnvelope(jsonResponse(http.StatusOK, doc))
 }
 
-func handleUsage(cfg pluginConfig, client authenticatedClient, query url.Values, contract int) ([]byte, error) {
+func handleUsage(st *pluginState, client authenticatedClient, query url.Values, contract int) ([]byte, error) {
+	cfg, usageCache := st.cfg, st.cache
 	if !client.allows(permissionUsage) {
 		return okEnvelope(jsonResponse(http.StatusForbidden, map[string]string{"error": "usage is not enabled for this key"}))
 	}
@@ -464,32 +519,65 @@ func handleUsage(cfg pluginConfig, client authenticatedClient, query url.Values,
 		}
 	}
 
-	if cached, storedAt, ok := usageCache.get(cacheKey); ok {
-		return okEnvelope(rawJSONResponse(http.StatusOK,
-			shapeForContract(cached, contract, client, storedAt, ttl), contract))
+	extras := usageExtras{paceMinSpan: cfg.paceMinSpan()}
+	// The session lookup is a cheap in-process host call made per request, so
+	// clients with different sessions still share one upstream fetch.
+	if contract >= contractLatest {
+		sessionID, model := strings.TrimSpace(query.Get("session")), strings.TrimSpace(query.Get("model"))
+		extras.model = model
+		if target, ok := resolveFamilyAlias(cfg, model); ok {
+			extras.model = target.id
+		}
+		if sessionID != "" && model != "" {
+			extras.session = lookupSession(cfg, client, sessionID, model, query.Get("provider"))
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	doc, err := buildUsage(ctx, cfg)
+	// Concurrent misses share one build; each caller then attaches its own
+	// client, session and pace below.
+	// The routing inputs are cached with the bytes of the refresh that read
+	// them, so a reader never pairs a body with another refresh's routing.
+	encoded, meta, storedAt, err := usageCache.getOrBuildWithMeta(ctx, cacheKey, ttl, func() ([]byte, any, error) {
+		doc, err := usageBuilder(ctx, cfg)
+		if err != nil {
+			return nil, nil, err
+		}
+		encoded, err := json.Marshal(doc)
+		return encoded, doc.routing, err
+	})
 	if err != nil {
 		return okEnvelope(jsonResponse(http.StatusBadGateway, map[string]string{"error": "upstream usage is unavailable"}))
 	}
-
-	encoded, err := json.Marshal(doc)
-	if err != nil {
-		return nil, err
-	}
-	storedAt := usageCache.put(cacheKey, encoded, ttl)
+	extras.routing, _ = meta.(routingSnapshot)
 	return okEnvelope(rawJSONResponse(http.StatusOK,
-		shapeForContract(encoded, contract, client, storedAt, ttl), contract))
+		shapeForContract(encoded, contract, client, storedAt, ttl, extras), contract))
+}
+
+// usageBuilder reads the upstream quota document; tests wrap it.
+var usageBuilder = buildUsage
+
+// usageExtras carries what contract v2 attaches per request, outside the
+// shared cache.
+type usageExtras struct {
+	// paceMinSpan is the shortest history a pace is published for; zero
+	// publishes no pace at all.
+	paceMinSpan time.Duration
+	// session is the requesting session's binding, nil when not asked for.
+	session *sessionBinding
+	// routing is the routing inputs of the refresh that produced the body.
+	routing routingSnapshot
+	// model is the routed model the request asked about, alias resolved;
+	// empty for a provider-level routing estimate.
+	model string
 }
 
 // shapeForContract renders the cached upstream document for one contract
-// version. v1 is the sidecar's shape exactly; v2 adds cache provenance and the
-// authenticated client hint.
-func shapeForContract(encoded []byte, contract int, client authenticatedClient, storedAt time.Time, ttl time.Duration) []byte {
+// version. v1 is the sidecar's shape exactly; v2 adds cache provenance, the
+// authenticated client hint and the per-window pace.
+func shapeForContract(encoded []byte, contract int, client authenticatedClient, storedAt time.Time, ttl time.Duration, extras usageExtras) []byte {
 	if contract < contractLatest {
 		return encoded
 	}
@@ -505,6 +593,11 @@ func shapeForContract(encoded []byte, contract int, client authenticatedClient, 
 		Stale:     false,
 		TTLMs:     int(ttl.Milliseconds()),
 	}
+	if extras.paceMinSpan > 0 {
+		attachPace(&doc, paceStore, extras.paceMinSpan)
+	}
+	attachRouting(&doc, extras.routing, time.Now(), extras.model)
+	doc.Session = extras.session
 
 	patched, err := json.Marshal(doc)
 	if err != nil {
@@ -515,31 +608,63 @@ func shapeForContract(encoded []byte, contract int, client authenticatedClient, 
 
 // handleWellKnown serves the model catalogue. Like usage, the document is
 // identical for every authorized caller, so one cache entry serves all.
-func handleWellKnown(cfg pluginConfig, query url.Values, contract int) ([]byte, error) {
+func handleWellKnown(st *pluginState, query url.Values, contract int) ([]byte, error) {
+	cfg, usageCache := st.cfg, st.cache
 	const cacheKey = "well-known"
 	ttl := time.Duration(cfg.advanced.CapabilitiesTTLSeconds) * time.Second
 
 	if isTruthy(query.Get("refresh")) {
 		usageCache.invalidate(cacheKey)
 	}
-	if cached, _, ok := usageCache.get(cacheKey); ok {
-		return okEnvelope(rawJSONResponse(http.StatusOK, shapeDiscovery(cached, contract), contract))
-	}
-
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	doc, err := buildDiscovery(ctx, cfg, cfg.publicBaseURL())
+	encoded, _, err := usageCache.getOrBuild(ctx, cacheKey, ttl, func() ([]byte, error) {
+		doc, err := buildDiscovery(ctx, cfg, cfg.publicBaseURL())
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(doc)
+	})
 	if err != nil {
 		return okEnvelope(jsonResponse(http.StatusBadGateway, map[string]string{"error": "upstream model list is unavailable"}))
 	}
+	return okEnvelope(rawJSONResponse(http.StatusOK, shapeWellKnown(cfg, encoded, contract), contract))
+}
 
-	encoded, err := json.Marshal(doc)
-	if err != nil {
-		return nil, err
+// shapeWellKnown renders the cached discovery document for one contract.
+func shapeWellKnown(cfg pluginConfig, encoded []byte, contract int) []byte {
+	if contract < contractLatest {
+		return shapeDiscovery(encoded, contract)
 	}
-	usageCache.put(cacheKey, encoded, ttl)
-	return okEnvelope(rawJSONResponse(http.StatusOK, shapeDiscovery(encoded, contract), contract))
+	return withAliases(encoded, resolvedAliases(cfg))
+}
+
+// withAliases attaches the alias resolution to an encoded discovery document
+// that carries none. The resolution comes from the same freshness-bounded
+// resolver as routing, never from the discovery cache, so Pi is never told a
+// target the router no longer uses. The rest of the document is left
+// byte-for-byte as cached.
+func withAliases(encoded []byte, aliases []publishedAlias) []byte {
+	if len(aliases) == 0 {
+		return encoded
+	}
+	trimmed := bytes.TrimRight(encoded, " \t\r\n")
+	if len(trimmed) < 2 || trimmed[len(trimmed)-1] != '}' {
+		return encoded
+	}
+	list, err := json.Marshal(aliases)
+	if err != nil {
+		return encoded
+	}
+	out := make([]byte, 0, len(trimmed)+len(list)+12)
+	out = append(out, trimmed[:len(trimmed)-1]...)
+	if len(bytes.TrimSpace(trimmed[1:len(trimmed)-1])) > 0 {
+		out = append(out, ',')
+	}
+	out = append(out, `"aliases":`...)
+	out = append(out, list...)
+	return append(out, '}')
 }
 
 // shapeDiscovery strips the v2-only sections for v1 callers, so the document
@@ -555,6 +680,7 @@ func shapeDiscovery(encoded []byte, contract int) []byte {
 	doc.Upstream = nil
 	doc.Catalog = nil
 	doc.Providers = nil
+	doc.Aliases = nil
 	for i := range doc.CustomModelPool {
 		doc.CustomModelPool[i].FromCatalog = false
 		doc.CustomModelPool[i].MetadataSource = ""
@@ -613,6 +739,54 @@ func okEnvelope(result any) ([]byte, error) {
 func errorEnvelope(code, message string) []byte {
 	raw, _ := json.Marshal(envelope{OK: false, Error: &envelopeError{Code: code, Message: message}})
 	return raw
+}
+
+// callHost invokes a host callback such as host.auth.models and returns its
+// result payload. Without a host (unit tests) it fails cleanly.
+func callHost(method string, payload any) (json.RawMessage, error) {
+	rawPayload, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("marshal host callback %s: %w", method, err)
+	}
+	cMethod := C.CString(method)
+	defer C.free(unsafe.Pointer(cMethod))
+	var response C.cliproxy_buffer
+	var requestPtr *C.uint8_t
+	if len(rawPayload) > 0 {
+		cPayload := C.CBytes(rawPayload)
+		if cPayload == nil {
+			return nil, fmt.Errorf("allocate host callback %s", method)
+		}
+		defer C.free(cPayload)
+		requestPtr = (*C.uint8_t)(cPayload)
+	}
+	code := C.call_host_api(cMethod, requestPtr, C.size_t(len(rawPayload)), &response)
+	if response.ptr != nil {
+		// Released on every path, including a rejected length.
+		defer C.free_host_buffer(response.ptr, response.len)
+	}
+	var rawResponse []byte
+	if response.ptr != nil && response.len > 0 {
+		n, err := hostResponseLen(uint64(response.len))
+		if err != nil {
+			return nil, fmt.Errorf("host callback %s: %w", method, err)
+		}
+		rawResponse = C.GoBytes(response.ptr, C.int(n))
+	}
+	if len(rawResponse) == 0 {
+		return nil, fmt.Errorf("host callback %s returned no response, code=%d", method, int(code))
+	}
+	var env envelope
+	if err := json.Unmarshal(rawResponse, &env); err != nil {
+		return nil, fmt.Errorf("decode host envelope %s: %w", method, err)
+	}
+	if !env.OK {
+		if env.Error != nil {
+			return nil, fmt.Errorf("%s: %s", env.Error.Code, env.Error.Message)
+		}
+		return nil, fmt.Errorf("host callback %s failed", method)
+	}
+	return env.Result, nil
 }
 
 func writeResponse(response *C.cliproxy_buffer, raw []byte) {

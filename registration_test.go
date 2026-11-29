@@ -86,3 +86,20 @@ func TestConfigFieldDescriptionsSurviveHTMLEscaping(t *testing.T) {
 		}
 	}
 }
+
+// The schema is pinned so an SDK bump cannot silently change how the host
+// talks to the plugin, and the host refuses a registration without full
+// metadata ("invalid metadata or no capabilities").
+func TestRegistrationPinsSchemaAndMetadata(t *testing.T) {
+	reg := pluginRegistration()
+	if reg.SchemaVersion != 6 {
+		t.Fatalf("schema_version = %d, want 6", reg.SchemaVersion)
+	}
+	if reg.SchemaVersion > pluginabi.SchemaVersion {
+		t.Fatalf("schema %d is newer than the SDK's %d", reg.SchemaVersion, pluginabi.SchemaVersion)
+	}
+	m := reg.Metadata
+	if m.Name == "" || m.Version != pluginVersion || m.Author == "" || m.GitHubRepository == "" {
+		t.Fatalf("incomplete metadata: %+v", m)
+	}
+}

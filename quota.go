@@ -27,6 +27,16 @@ type usageDocument struct {
 	// Models carries cumulative per-model token counters. Attached at serve
 	// time for contract v2 only, so the v1 shape stays byte-compatible.
 	Models []modelTokenUsage `json:"models,omitempty"`
+	// Session is the account the requesting client session is bound to.
+	// Attached per request for contract v2 only, outside the shared cache.
+	Session *sessionBinding `json:"session,omitempty"`
+	// Routing is the host's routing strategy. Attached at serve time for
+	// contract v2 only.
+	Routing *documentRouting `json:"routing,omitempty"`
+
+	// routing is the routing inputs read by the same refresh as the
+	// accounts. Never serialized: it travels next to the cached bytes.
+	routing routingSnapshot
 }
 
 type clientIdentity struct {
@@ -53,6 +63,12 @@ type usageAccount struct {
 	Supported     bool         `json:"supported"`
 	Error         string       `json:"error,omitempty"`
 	Groups        []quotaGroup `json:"groups"`
+	// Priority, Weight and Routing are attached at serve time for contract
+	// v2 only; the cached document never carries them, so v1 stays
+	// byte-compatible.
+	Priority *int            `json:"priority,omitempty"`
+	Weight   *int64          `json:"weight,omitempty"`
+	Routing  *accountRouting `json:"routing,omitempty"`
 }
 
 type quotaGroup struct {
@@ -61,6 +77,9 @@ type quotaGroup struct {
 	RemainingFraction float64      `json:"remainingFraction"`
 	ResetTime         string       `json:"resetTime,omitempty"`
 	Models            []quotaModel `json:"models,omitempty"`
+	// Pace is attached at serve time for contract v2 only; the cached
+	// document never carries it, so v1 stays byte-compatible.
+	Pace *quotaPace `json:"pace,omitempty"`
 }
 
 // quotaModel is a per-model breakdown within a group, which providers like
@@ -125,8 +144,17 @@ func buildUsage(ctx context.Context, cfg pluginConfig) (usageDocument, error) {
 		Unsupported:   []string{},
 	}
 
+	// The strategy read never fails the document: unknown is round-robin.
+	routing := routingSnapshot{strategy: cfg.fetchRoutingStrategy(ctx), inputs: map[string]routingInput{}}
+
+	// Registrations scope the active tier to a requested model. Without them,
+	// including when the host does not answer in time, the tier is a
+	// provider-level estimate; they never hold up the quota document.
+	routing.models = authModelsWithin(authModelsWait)
+
 	unsupported := map[string]bool{}
 	for _, file := range files {
+		routing.inputs[file.AuthIndex] = routingInputFor(file)
 		provider := normalizeProvider(file.Provider)
 		if provider == "" {
 			provider = normalizeProvider(file.Type)
@@ -164,6 +192,9 @@ func buildUsage(ctx context.Context, cfg pluginConfig) (usageDocument, error) {
 		} else if len(groups) > 0 {
 			// Groups stays an empty slice otherwise, never null.
 			account.Groups = groups
+			// Only real observations feed the pace history; a failed read
+			// says nothing about consumption.
+			paceStore.recordGroups(file.AuthIndex, groups, time.Now(), cfg.paceLookback())
 		}
 		doc.Accounts = append(doc.Accounts, account)
 	}
@@ -172,6 +203,8 @@ func buildUsage(ctx context.Context, cfg pluginConfig) (usageDocument, error) {
 		doc.Unsupported = append(doc.Unsupported, provider)
 	}
 	sort.Strings(doc.Unsupported)
+	paceStore.prune(time.Now(), cfg.paceLookback())
+	doc.routing = routing
 	return doc, nil
 }
 

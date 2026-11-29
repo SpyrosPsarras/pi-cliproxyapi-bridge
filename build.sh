@@ -13,7 +13,7 @@
 # would require a container restart.
 set -euo pipefail
 
-CPA_SDK_VERSION="${CPA_SDK_VERSION:-v8.0.63}"
+CPA_SDK_VERSION="${CPA_SDK_VERSION:-v8.1.8}"
 # The CLIProxyAPI image runs on debian:bookworm, so link against the same
 # glibc to avoid symbol versions the runtime does not provide.
 GO_IMAGE="${GO_IMAGE:-golang:1.26-bookworm}"

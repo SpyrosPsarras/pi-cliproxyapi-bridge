@@ -11,7 +11,14 @@ import (
 type usageRecord struct {
 	Provider string `json:"Provider"`
 	Model    string `json:"Model"`
-	Detail   struct {
+	// Alias, APIKey and SessionID feed the session ledger: the model name the
+	// client asked for, the client key that sent the request and its session.
+	Alias     string `json:"Alias"`
+	APIKey    string `json:"APIKey"`
+	SessionID string `json:"SessionID"`
+	// Failed requests did not serve the session, so they prove no use of it.
+	Failed bool `json:"Failed"`
+	Detail struct {
 		InputTokens     int64 `json:"InputTokens"`
 		OutputTokens    int64 `json:"OutputTokens"`
 		ReasoningTokens int64 `json:"ReasoningTokens"`
@@ -38,6 +45,11 @@ type modelTokenUsage struct {
 	Total     int64  `json:"total"`
 }
 
+// tokenStatsMax bounds the distinct provider/model pairs tracked for the
+// process lifetime; model churn beyond it is not counted rather than growing
+// the map forever.
+const tokenStatsMax = 1024
+
 var (
 	tokenStatsMu sync.Mutex
 	tokenStats   = map[tokenKey]*modelTokenUsage{}
@@ -54,6 +66,9 @@ func recordTokenUsage(rec usageRecord) {
 	key := tokenKey{provider: provider, model: rec.Model}
 	entry, ok := tokenStats[key]
 	if !ok {
+		if len(tokenStats) >= tokenStatsMax {
+			return
+		}
 		entry = &modelTokenUsage{Provider: provider, Model: rec.Model}
 		tokenStats[key] = entry
 	}
@@ -79,12 +94,12 @@ func recordTokenUsage(rec usageRecord) {
 // payload order is stable between polls.
 func tokenModelSnapshot() []modelTokenUsage {
 	tokenStatsMu.Lock()
-	defer tokenStatsMu.Unlock()
-
 	out := make([]modelTokenUsage, 0, len(tokenStats))
 	for _, entry := range tokenStats {
 		out = append(out, *entry)
 	}
+	// Sorted after unlocking, so recording never waits on a sort.
+	tokenStatsMu.Unlock()
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Provider != out[j].Provider {
 			return out[i].Provider < out[j].Provider

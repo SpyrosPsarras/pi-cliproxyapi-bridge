@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -79,12 +80,12 @@ func TestShapeForContractAttachesModelsOnlyForV2(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	v1 := shapeForContract(cached, contractV1, authenticatedClient{KeyHint: "k"}, time.Now(), time.Minute)
+	v1 := shapeForContract(cached, contractV1, authenticatedClient{KeyHint: "k"}, time.Now(), time.Minute, usageExtras{})
 	if !bytes.Equal(v1, cached) {
 		t.Fatalf("v1 must stay byte-compatible:\n got %s\nwant %s", v1, cached)
 	}
 
-	v2 := shapeForContract(cached, contractLatest, authenticatedClient{KeyHint: "k"}, time.Now(), time.Minute)
+	v2 := shapeForContract(cached, contractLatest, authenticatedClient{KeyHint: "k"}, time.Now(), time.Minute, usageExtras{})
 	var docV2 usageDocument
 	if err := json.Unmarshal(v2, &docV2); err != nil {
 		t.Fatal(err)
@@ -117,4 +118,16 @@ func usageRecordJSON(t *testing.T, raw string) usageRecord {
 		t.Fatal(err)
 	}
 	return rec
+}
+
+// Distinct provider/model pairs are bounded for the process lifetime.
+func TestTokenStatsCardinalityIsBounded(t *testing.T) {
+	resetTokenStats()
+	t.Cleanup(resetTokenStats)
+	for i := 0; i < tokenStatsMax+100; i++ {
+		recordTokenUsage(usageRecord{Provider: "claude", Model: "m-" + strconv.Itoa(i)})
+	}
+	if got := len(tokenModelSnapshot()); got != tokenStatsMax {
+		t.Fatalf("tracked %d models, want the cap %d", got, tokenStatsMax)
+	}
 }

@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -165,6 +167,57 @@ type authFile struct {
 	Failed        int    `json:"failed"`
 	LastRefresh   string `json:"last_refresh"`
 	UpdatedAt     string `json:"updated_at"`
+	// ID, Priority, Weight and NextRetryAfter feed the routing view: the
+	// host orders fill-first candidates by ID, picks the highest available
+	// priority tier, and skips credentials cooling down until NextRetryAfter.
+	ID             string   `json:"id"`
+	Priority       *flexInt `json:"priority"`
+	Weight         *flexInt `json:"weight"`
+	NextRetryAfter string   `json:"next_retry_after"`
+}
+
+// flexInt decodes an integer the host may write as a number or a numeric
+// string. An unusable value decodes as unset instead of failing the whole
+// auth-files list.
+type flexInt struct {
+	value int64
+	set   bool
+}
+
+func (f *flexInt) UnmarshalJSON(raw []byte) error {
+	text := strings.Trim(strings.TrimSpace(string(raw)), `"`)
+	if n, err := strconv.ParseInt(text, 10, 64); err == nil {
+		*f = flexInt{value: n, set: true}
+	} else if v, err := strconv.ParseFloat(text, 64); err == nil && v == math.Trunc(v) && math.Abs(v) < 1<<53 {
+		*f = flexInt{value: int64(v), set: true}
+	}
+	return nil
+}
+
+// intOr returns the decoded value, or fallback when the field was absent or
+// unusable.
+func (f *flexInt) intOr(fallback int64) int64 {
+	if f == nil || !f.set {
+		return fallback
+	}
+	return f.value
+}
+
+// fetchRoutingStrategy reads routing.strategy through the management API,
+// the only place the host exposes it to a plugin. Any failure, or a value the
+// host itself would not recognise, reads as the host default round-robin.
+func (c pluginConfig) fetchRoutingStrategy(ctx context.Context) string {
+	key := c.managementKey()
+	if key == "" {
+		return routingRoundRobin
+	}
+	var resp struct {
+		Strategy string `json:"strategy"`
+	}
+	if err := getJSON(ctx, c.advanced.ManagementURL+"/routing/strategy", key, &resp); err != nil {
+		return routingRoundRobin
+	}
+	return normalizeRoutingStrategy(resp.Strategy)
 }
 
 func (c pluginConfig) fetchAuthFiles(ctx context.Context) ([]authFile, error) {
