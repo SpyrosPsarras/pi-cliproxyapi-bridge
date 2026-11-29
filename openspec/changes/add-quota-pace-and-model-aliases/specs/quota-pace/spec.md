@@ -7,6 +7,10 @@ The bridge SHALL record a `(time, remainingFraction, resetTime)` sample for ever
 - **WHEN** the bridge refreshes quota three times, 2 minutes apart, for an account with a `five-hour` group
 - **THEN** that group has three samples in its history
 
+#### Scenario: Concurrent polls sample once
+- **WHEN** two clients miss the usage cache at the same moment
+- **THEN** upstream quota is fetched once and each group gains one sample
+
 #### Scenario: Window reset clears history
 - **WHEN** a new sample's `resetTime` differs from the previous sample's by more than 60 seconds, or its remaining fraction is higher than the previous sample's by more than 0.02
 - **THEN** the history for that group is cleared and starts from the new sample
@@ -31,11 +35,19 @@ For contract v2 the bridge SHALL add a `pace` object to every quota group whose 
 - **THEN** the response contains no `pace` fields and is byte-identical to the response without this feature
 
 ### Requirement: Usage reports the session-bound account
-When the `usage` request carries `session=<id>` and `model=<model>` query parameters, the bridge SHALL ask the host affinity lookup for that session and SHALL add `session: {status, authIndex}` to the contract v2 document, where `status` is the host's outcome (`bound`, `unbound`, `ambiguous`, `unsupported`).
+When the `usage` request carries `session=<id>` and `model=<model>` query parameters, the bridge SHALL ask the host affinity lookup for that session and SHALL add `session: {status, authIndex}` to the contract v2 document, where `status` is the host's outcome (`bound`, `unbound`, `ambiguous`, `unsupported`). The binding SHALL only be reported to a client key that the host's usage records show sent a request in that session; for any other caller the status SHALL be `unbound` without a host lookup. An alias SHALL be resolved to its routed model whether or not `provider` is given, and without `provider` the status SHALL be `bound` only when every candidate provider names the same account, `ambiguous` otherwise.
 
 #### Scenario: Session bound to an account
 - **WHEN** a client requests usage with a session id that the host has bound to auth index `abc`
 - **THEN** the document contains `session.status = "bound"` and `session.authIndex = "abc"`
+
+#### Scenario: Another key knows the session id
+- **WHEN** a client key that never sent a request in a session asks for that session's binding
+- **THEN** the document contains `session.status = "unbound"` and no `authIndex`
+
+#### Scenario: Different accounts on two providers
+- **WHEN** a concrete model is served by two providers and the session is bound to a different account on each
+- **THEN** the document contains `session.status = "ambiguous"`
 
 #### Scenario: Shared cache stays shared
 - **WHEN** two clients with different session ids request usage within the cache TTL

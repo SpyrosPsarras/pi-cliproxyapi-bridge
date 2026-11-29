@@ -147,11 +147,24 @@ request carries `session=<id>` and `model=<model>` (optionally `provider=`):
 ```
 
 `status` is the host's affinity outcome — `bound`, `unbound`, `ambiguous` or
-`unsupported` — and `authIndex` matches an account in the same document. The
-host keys bindings by provider, so without `provider` the plugin looks the
-session up on every provider that registers the model (a family alias is
-resolved first). The lookup is made per request outside the shared cache, so
-any number of sessions still share one upstream quota fetch.
+`unsupported` — and `authIndex` matches an account in the same document.
+
+A binding is only shown to the client key that used the session. The host's
+affinity lookup knows nothing about callers, so the plugin keeps its own record
+from the usage events it receives (client key, session, provider and model of
+every served request; bounded, sessions forgotten after 24 hours). A session the
+calling key has not sent a request in reads as `unbound` and the host is not
+asked. A client therefore sees its binding once its first request in the session
+has completed.
+
+The host keys bindings by provider and model. A family alias is resolved to the
+model it routes to, with or without `provider`. Without `provider` the plugin
+asks every provider that registers the model, plus any the session was seen on,
+and reports `bound` only when they all name one account; different accounts are
+`ambiguous`. `provider` narrows the lookup to that provider. The lookup is made
+per request outside the shared cache, so any number of sessions still share one
+upstream quota fetch, and concurrent polls that miss the cache share one fetch
+too.
 
 `well-known` on v2 adds `aliases`, every model family alias that currently
 resolves (see [Model family aliases](#model-family-aliases)):
@@ -280,9 +293,8 @@ a model router, so this works for every client, not only Pi: a request for
 path, with the usual priorities and session affinity.
 
 Each alias is an anchored pattern over the registered model ids
-(`host.auth.models`, re-read at most once a minute); every capture group is a
-version component and the highest version wins, a missing minor version
-counting as `0`:
+(`host.auth.models`); every capture group is a version component and the
+highest version wins, a missing minor version counting as `0`:
 
 | Alias | Pattern |
 | --- | --- |
@@ -292,8 +304,22 @@ counting as `0`:
 Suffixed variants (`claude-opus-5-5-thinking`, `gpt-6.2-sol-mini`) never match.
 When two providers register the same newest model, the one earlier in
 `provider_preference` wins. An alias that matches nothing is not published and
-not routed, and a concrete model id is never treated as an alias. `aliases` in
-the advanced JSON adds or overrides an alias; an empty pattern switches one off:
+not routed. A name the host registers as a model id is that model, never an
+alias, even if it is also configured as one. Patterns are matched against the
+id without a `<provider>/` prefix, but the route and the catalogue always use
+the id exactly as registered (the unprefixed one when both exist).
+
+The model list is refreshed in the background: a copy is used as is for 60 s,
+then served while one refresh runs; after a failed refresh the next attempt
+waits 10 s, and a copy older than 5 minutes is never used, so a retired model
+stops being routed within 5 minutes. With no usable copy an alias request waits
+at most 1 s and is then left to the host's normal routing. A request for any
+other name costs the router one map lookup: no lock, no host call and no
+decoding of the request body. `well-known` v2 takes its `aliases` from the
+same list per request, so the catalogue never disagrees with the router.
+
+`aliases` in the advanced JSON adds or overrides an alias; an empty pattern
+switches one off:
 
 ```json
 {"aliases": {"sol-stable": "^gpt-6\\.(1)-sol$", "fable": ""},
@@ -301,7 +327,10 @@ the advanced JSON adds or overrides an alias; an empty pattern switches one off:
 ```
 
 An invalid pattern makes the configuration invalid, like malformed advanced
-JSON. Not to be confused with `model_aliases`, which maps a proxy id onto a
+JSON, and so does an alias named after a protected model: the decision plugin's
+`pplx-decider`, `pplx-decider-flash` and `lingdt-decision-fast`, plus any listed
+in `protected_models`. The host takes the first router that claims a request, so
+such an alias would steal that traffic. Not to be confused with `model_aliases`, which maps a proxy id onto a
 models.dev entry for metadata.
 
 ## Configuration
@@ -358,6 +387,12 @@ Leave `advanced` empty unless a URL, secret source, or cache TTL must differ:
 | `pace_min_minutes` | `15` (shortest history a `pace` is published for; capped at the lookback) |
 | `aliases` | built-in family aliases; adds, overrides, or (with `""`) disables one |
 | `provider_preference` | `["claude", "codex"]` (tie-break between providers for aliases) |
+| `protected_models` | none beyond the decision plugin's models (names that can never be aliases) |
+
+`pace_lookback_minutes`, `pace_min_minutes`, `provider_preference` and
+`protected_models` are also accepted as `paceLookbackMinutes`, `paceMinMinutes`,
+`providerPreference` and `protectedModels`; both spellings of one key must agree.
+Pace minutes are capped at one week and the TTLs at one day.
 
 ### Management UI
 

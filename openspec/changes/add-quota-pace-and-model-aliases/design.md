@@ -57,6 +57,25 @@ production and moves here mostly as is.
   multipliers below 1.0.
 - [Memory] → at most accounts × groups × 30 samples (60 min / 2 min); negligible.
 
+## Review Fixes
+
+An independent review blocked the first implementation; the fixes keep the contract shapes and
+settle these points:
+
+- **Router cost and safety.** `model.route` sees every inference request. It reads only
+  `RequestedModel` from a zero-copy view of the host buffer, decides non-alias names with one
+  atomic load and a map lookup, and declines envelopes over 256 MiB. Every buffer length is
+  checked before a `size_t` → `C.int` conversion, and a Go panic answers with an error envelope.
+- **Model list freshness.** Fresh for 60 s, then served while one background refresh runs; 10 s
+  back-off after a failure; never used past 5 minutes; a cold alias request waits at most 1 s and
+  otherwise passes through. `well-known` v2 attaches aliases per request from the same snapshot.
+- **Eligibility.** A registered model id is never an alias; decision model names and
+  `protected_models` cannot be configured as aliases. Targets are exact registered ids.
+- **Session visibility.** The host lookup is not caller-scoped, so the plugin records from
+  `usage.handle` which client key used which session and answers only that key. A binding is
+  `bound` only when all candidate providers name one account.
+- **Config keys.** The camelCase spellings in this change are accepted next to snake_case.
+
 ## Migration Plan
 
 1. Release 0.11.0, build `pi-bridge-v0.11.0.so`, test in a throwaway container.
