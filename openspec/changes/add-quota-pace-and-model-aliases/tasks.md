@@ -16,7 +16,7 @@
 ## 4. Model aliases
 
 - [x] 4.1 Port alias resolution from `cpa-decision/aliases.go` with `advanced.aliases` and `advanced.providerPreference`; port its tests (newest base model, missing minor, tie-break, override, disable, invalid pattern rejected).
-- [ ] 4.2 Publish `aliases` in the `well-known` contract v2; test the v2 field and v1 byte-compatibility.
+- [x] 4.2 Publish `aliases` in the `well-known` contract v2; test the v2 field and v1 byte-compatibility.
 - [x] 4.3 Register the model router and route resolving aliases to the provider path; test that aliases are claimed and concrete ids are not.
 
 ## 5. Docs and rollout

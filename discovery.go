@@ -65,6 +65,8 @@ type discoveryDocument struct {
 	Counts            discoveryCounts            `json:"counts"`
 	Catalog           *catalogStatus             `json:"catalog,omitempty"`
 	Providers         []discoveryProviderHealth  `json:"providerHealth,omitempty"`
+	// Aliases lists every model family alias that currently resolves. v2 only.
+	Aliases []publishedAlias `json:"aliases,omitempty"`
 }
 
 type lproxyInfo struct {
@@ -384,6 +386,7 @@ func buildDiscovery(ctx context.Context, cfg pluginConfig, publicBaseURL string)
 	}
 
 	doc.Providers = providerHealth(ctx, cfg)
+	doc.Aliases = resolvedAliases(cfg)
 	return doc, nil
 }
 

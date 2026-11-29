@@ -206,3 +206,58 @@ func TestAliasesWithoutHostDegradeQuietly(t *testing.T) {
 		t.Fatal("routed an alias without a host model list")
 	}
 }
+
+// ---- 4.2 well-known ----
+
+func TestResolvedAliasesListsOnlyResolvingAliases(t *testing.T) {
+	withHostModels(t, sampleModels)
+	got := resolvedAliases(defaultConfig())
+	byAlias := map[string]publishedAlias{}
+	for _, a := range got {
+		byAlias[a.Alias] = a
+	}
+	if _, ok := byAlias["fable"]; ok {
+		t.Fatal("fable published although nothing resolves it")
+	}
+	raw, _ := json.Marshal(byAlias["opus"])
+	if string(raw) != `{"alias":"opus","model":"claude-opus-5-5","provider":"claude"}` {
+		t.Fatalf("opus entry = %s", raw)
+	}
+	for i := 1; i < len(got); i++ {
+		if got[i-1].Alias >= got[i].Alias {
+			t.Fatalf("aliases are not sorted: %+v", got)
+		}
+	}
+}
+
+func TestWellKnownAliasesAreV2Only(t *testing.T) {
+	withHostModels(t, sampleModels)
+	base := discoveryDocument{
+		SchemaVersion:    1,
+		BuiltinProviders: map[string]builtinProvider{},
+		CustomModelPool:  []customModel{{ID: "m"}},
+	}
+	without, err := json.Marshal(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withAliases := base
+	withAliases.Aliases = resolvedAliases(defaultConfig())
+	encoded, err := json.Marshal(withAliases)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	v1 := shapeDiscovery(encoded, contractV1)
+	if strings.Contains(string(v1), `"aliases"`) {
+		t.Fatalf("v1 carries aliases: %s", v1)
+	}
+	if string(v1) != string(shapeDiscovery(without, contractV1)) {
+		t.Fatalf("v1 is not byte-identical with and without aliases:\n%s\n%s", v1, shapeDiscovery(without, contractV1))
+	}
+
+	if !strings.Contains(string(shapeDiscovery(encoded, contractLatest)),
+		`{"alias":"opus","model":"claude-opus-5-5","provider":"claude"}`) {
+		t.Fatal("v2 lost the opus resolution")
+	}
+}

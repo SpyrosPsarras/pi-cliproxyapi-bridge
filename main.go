@@ -592,6 +592,7 @@ func shapeDiscovery(encoded []byte, contract int) []byte {
 	doc.Upstream = nil
 	doc.Catalog = nil
 	doc.Providers = nil
+	doc.Aliases = nil
 	for i := range doc.CustomModelPool {
 		doc.CustomModelPool[i].FromCatalog = false
 		doc.CustomModelPool[i].MetadataSource = ""
