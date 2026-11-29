@@ -30,6 +30,9 @@ type pluginConfig struct {
 	selectedKeys map[string]bool `yaml:"-"`
 
 	advanced advancedConfig `yaml:"-"`
+
+	// familyAliases is the compiled set of built-in plus configured aliases.
+	familyAliases map[string]compiledAlias `yaml:"-"`
 }
 
 // advancedConfig collects settings that have working defaults and normally
@@ -55,6 +58,15 @@ type advancedConfig struct {
 	// right after a reset the estimate is mostly noise.
 	PaceLookbackMinutes int `json:"pace_lookback_minutes"`
 	PaceMinMinutes      int `json:"pace_min_minutes"`
+
+	// FamilyAliases adds or overrides model family aliases such as "opus":
+	// alias -> regexp over registered model ids, every capture group a version
+	// component. An empty pattern switches a built-in alias off. Not to be
+	// confused with ModelAliases, which maps ids onto the models.dev catalogue.
+	FamilyAliases map[string]string `json:"aliases"`
+	// ProviderPreference breaks ties when several providers register the same
+	// newest model.
+	ProviderPreference []string `json:"provider_preference"`
 
 	// QuotaWindows replaces the built-in description of where a provider's
 	// quota numbers live, keyed by provider ("claude", "codex"). Providers
@@ -98,14 +110,18 @@ func defaultAdvanced() advancedConfig {
 		XAIClientVersion:       "1.0.13",
 		PaceLookbackMinutes:    60,
 		PaceMinMinutes:         15,
+		ProviderPreference:     []string{"claude", "codex"},
 	}
 }
 
 func defaultConfig() pluginConfig {
 	allowAll := true
+	// The built-in patterns are constants, so compiling them cannot fail.
+	aliases, _ := compileAliases(nil)
 	return pluginConfig{
 		AllowAllAPIKeys: &allowAll,
 		advanced:        defaultAdvanced(),
+		familyAliases:   aliases,
 	}
 }
 
@@ -175,6 +191,14 @@ func parseConfig(raw []byte) (pluginConfig, error) {
 	if adv.PaceMinMinutes > adv.PaceLookbackMinutes {
 		adv.PaceMinMinutes = adv.PaceLookbackMinutes
 	}
+	if len(adv.ProviderPreference) == 0 {
+		adv.ProviderPreference = fallback.ProviderPreference
+	}
+	aliases, err := compileAliases(adv.FamilyAliases)
+	if err != nil {
+		return pluginConfig{}, fmt.Errorf("advanced.aliases: %w", err)
+	}
+	cfg.familyAliases = aliases
 	adv.ManagementURL = strings.TrimRight(strings.TrimSpace(adv.ManagementURL), "/")
 	adv.CPAMURL = strings.TrimRight(strings.TrimSpace(adv.CPAMURL), "/")
 

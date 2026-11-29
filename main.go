@@ -39,6 +39,19 @@ static const cliproxy_host_api* stored_host;
 static void store_host_api(const cliproxy_host_api* host) {
 	stored_host = host;
 }
+
+static int call_host_api(const char* method, const uint8_t* request, size_t request_len, cliproxy_buffer* response) {
+	if (stored_host == NULL || stored_host->call == NULL) {
+		return 1;
+	}
+	return stored_host->call(stored_host->host_ctx, method, request, request_len, response);
+}
+
+static void free_host_buffer(void* ptr, size_t len) {
+	if (stored_host != NULL && stored_host->free_buffer != NULL && ptr != NULL) {
+		stored_host->free_buffer(ptr, len);
+	}
+}
 */
 import "C"
 
@@ -115,6 +128,8 @@ type registration struct {
 type registrationCapabilities struct {
 	UsagePlugin   bool `json:"usage_plugin"`
 	ManagementAPI bool `json:"management_api"`
+	// ModelRouter resolves family aliases such as "opus" for every client.
+	ModelRouter bool `json:"model_router"`
 }
 
 type managementRegistrationResponse struct {
@@ -240,6 +255,9 @@ func handleMethod(method string, request []byte) ([]byte, error) {
 	case pluginabi.MethodManagementHandle:
 		return handleResourceRequest(request)
 
+	case pluginabi.MethodModelRoute:
+		return handleModelRoute(request)
+
 	default:
 		return errorEnvelope("unknown_method", "unknown method: "+method), nil
 	}
@@ -329,7 +347,7 @@ func pluginRegistration() registration {
 			GitHubRepository: "https://github.com/abix5/pi-cliproxyapi",
 			ConfigFields:     fields,
 		},
-		Capabilities: registrationCapabilities{UsagePlugin: true, ManagementAPI: true},
+		Capabilities: registrationCapabilities{UsagePlugin: true, ManagementAPI: true, ModelRouter: true},
 	}
 }
 
@@ -632,6 +650,49 @@ func okEnvelope(result any) ([]byte, error) {
 func errorEnvelope(code, message string) []byte {
 	raw, _ := json.Marshal(envelope{OK: false, Error: &envelopeError{Code: code, Message: message}})
 	return raw
+}
+
+// callHost invokes a host callback such as host.auth.models and returns its
+// result payload. Without a host (unit tests) it fails cleanly.
+func callHost(method string, payload any) (json.RawMessage, error) {
+	rawPayload, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("marshal host callback %s: %w", method, err)
+	}
+	cMethod := C.CString(method)
+	defer C.free(unsafe.Pointer(cMethod))
+	var response C.cliproxy_buffer
+	var requestPtr *C.uint8_t
+	if len(rawPayload) > 0 {
+		cPayload := C.CBytes(rawPayload)
+		if cPayload == nil {
+			return nil, fmt.Errorf("allocate host callback %s", method)
+		}
+		defer C.free(cPayload)
+		requestPtr = (*C.uint8_t)(cPayload)
+	}
+	code := C.call_host_api(cMethod, requestPtr, C.size_t(len(rawPayload)), &response)
+	var rawResponse []byte
+	if response.ptr != nil && response.len > 0 {
+		rawResponse = C.GoBytes(response.ptr, C.int(response.len))
+	}
+	if response.ptr != nil {
+		C.free_host_buffer(response.ptr, response.len)
+	}
+	if len(rawResponse) == 0 {
+		return nil, fmt.Errorf("host callback %s returned no response, code=%d", method, int(code))
+	}
+	var env envelope
+	if err := json.Unmarshal(rawResponse, &env); err != nil {
+		return nil, fmt.Errorf("decode host envelope %s: %w", method, err)
+	}
+	if !env.OK {
+		if env.Error != nil {
+			return nil, fmt.Errorf("%s: %s", env.Error.Code, env.Error.Message)
+		}
+		return nil, fmt.Errorf("host callback %s failed", method)
+	}
+	return env.Result, nil
 }
 
 func writeResponse(response *C.cliproxy_buffer, raw []byte) {
