@@ -40,40 +40,92 @@ var statusWeight = map[string]int{
 	pluginapi.HostAffinityStatusUnsupported: 1,
 }
 
-// lookupSession asks the host which credential a session is bound to.
+type affinityTarget struct {
+	provider string
+	model    string
+}
+
+// lookupSession reports which credential a session is bound to, for the
+// client asking.
 //
-// The host keys bindings by provider as well as model, so the provider is
-// taken from the explicit query parameter, else from the providers that
-// register the model (an alias is resolved first), else "mixed". A lookup the
-// host cannot answer at all reports "unsupported".
-func lookupSession(cfg pluginConfig, sessionID, model, provider string) *sessionBinding {
-	model = strings.TrimSpace(model)
-	var providers []string
-	if p := strings.ToLower(strings.TrimSpace(provider)); p != "" {
-		providers = []string{p}
-	} else if target, ok := resolveFamilyAlias(cfg, model); ok {
-		model, providers = target.id, []string{target.provider}
-	} else {
-		providers = providersForModel(cfg, model)
-	}
-	if len(providers) == 0 {
-		providers = []string{"mixed"}
+// Only a client key the session ledger has seen using the session gets an
+// answer; for any other caller the session is "unbound" and the host is not
+// asked, so a session id alone discloses nothing.
+//
+// The host keys bindings by provider and model. The model is the routed one:
+// an alias is resolved whether or not a provider was given, and the routes
+// the ledger saw serve the session are added. An explicit provider narrows
+// the lookup to that provider. Every candidate is asked, and the session is
+// "bound" only to one distinct account: different accounts on different
+// providers are "ambiguous", since provider preference says nothing about
+// which one this session used. A lookup the host cannot answer at all is
+// "unsupported".
+func lookupSession(cfg pluginConfig, client authenticatedClient, sessionID, model, provider string) *sessionBinding {
+	routes, owned := sessions.routesFor(sessionID, client.key)
+	if !owned {
+		return &sessionBinding{Status: pluginapi.HostAffinityStatusUnbound}
 	}
 
+	model = strings.TrimSpace(model)
+	explicit := strings.ToLower(strings.TrimSpace(provider))
+	routed := model
+	if target, ok := resolveFamilyAlias(cfg, model); ok {
+		routed = target.id
+	}
+
+	var targets []affinityTarget
+	seen := map[affinityTarget]bool{}
+	add := func(p, m string) {
+		t := affinityTarget{provider: p, model: m}
+		if p == "" || m == "" || seen[t] || (explicit != "" && p != explicit) {
+			return
+		}
+		seen[t] = true
+		targets = append(targets, t)
+	}
+	for _, r := range routes {
+		if strings.EqualFold(r.model, routed) || strings.EqualFold(r.model, model) || strings.EqualFold(r.alias, model) {
+			add(r.provider, r.model)
+		}
+	}
+	if explicit != "" {
+		add(explicit, routed)
+	} else {
+		for _, p := range providersForModel(cfg, routed) {
+			add(p, routed)
+		}
+	}
+	if len(targets) == 0 && explicit == "" {
+		add("mixed", routed)
+	}
+
+	bound := map[string]bool{}
+	var authIndex string
 	best := &sessionBinding{Status: pluginapi.HostAffinityStatusUnsupported}
-	for _, p := range providers {
-		resp, err := affinityLookup(pluginapi.HostAffinityLookupRequest{Provider: p, Model: model, SessionID: sessionID})
+	for _, t := range targets {
+		resp, err := affinityLookup(pluginapi.HostAffinityLookupRequest{Provider: t.provider, Model: t.model, SessionID: sessionID})
 		if err != nil {
 			continue
 		}
-		if resp.Status == pluginapi.HostAffinityStatusBound {
-			return &sessionBinding{Status: resp.Status, AuthIndex: resp.AuthIndex}
+		if resp.Status == pluginapi.HostAffinityStatusBound && resp.AuthIndex != "" {
+			if !bound[resp.AuthIndex] {
+				bound[resp.AuthIndex] = true
+				authIndex = resp.AuthIndex
+			}
+			continue
 		}
 		if statusWeight[resp.Status] > statusWeight[best.Status] {
 			best = &sessionBinding{Status: resp.Status}
 		}
 	}
-	return best
+	switch len(bound) {
+	case 0:
+		return best
+	case 1:
+		return &sessionBinding{Status: pluginapi.HostAffinityStatusBound, AuthIndex: authIndex}
+	default:
+		return &sessionBinding{Status: pluginapi.HostAffinityStatusAmbiguous}
+	}
 }
 
 // providersForModel lists the providers registering a model id, in

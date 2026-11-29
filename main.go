@@ -250,6 +250,7 @@ func handleMethod(method string, request []byte) ([]byte, error) {
 			_ = json.Unmarshal(request, &record)
 		}
 		recordTokenUsage(record)
+		sessions.observe(record)
 		return okEnvelope(struct{}{})
 
 	case pluginabi.MethodManagementRegister:
@@ -524,7 +525,7 @@ func handleUsage(st *pluginState, client authenticatedClient, query url.Values, 
 	if contract >= contractLatest {
 		sessionID, model := strings.TrimSpace(query.Get("session")), strings.TrimSpace(query.Get("model"))
 		if sessionID != "" && model != "" {
-			extras.session = lookupSession(cfg, sessionID, model, query.Get("provider"))
+			extras.session = lookupSession(cfg, client, sessionID, model, query.Get("provider"))
 		}
 	}
 

@@ -211,7 +211,7 @@ func usageServer(t *testing.T, body string) (pluginConfig, *fakeManagement) {
 
 func serveUsage(t *testing.T, cfg pluginConfig, query url.Values, contract int) []byte {
 	t.Helper()
-	raw, err := handleUsage(newStateLike(cfg), authenticatedClient{KeyHint: "k", Permissions: []string{permissionUsage}}, query, contract)
+	raw, err := handleUsage(newStateLike(cfg), testClient("k"), query, contract)
 	if err != nil {
 		t.Fatalf("handleUsage: %v", err)
 	}

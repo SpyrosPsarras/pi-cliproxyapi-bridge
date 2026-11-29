@@ -16,8 +16,11 @@ import (
 // one pace sample, and each still gets its own session binding.
 func TestConcurrentUsageMissesShareOneBuild(t *testing.T) {
 	resetPaceStore(t)
+	resetSessions(t)
 	withHostModels(t, []registeredModel{{"xai", "grok-5"}})
-	withAffinity(t, map[string]string{"xai|alpha": "xai-1", "xai|beta": "xai-2"})
+	withAffinity(t, map[string]string{"xai|grok-5|alpha": "xai-1", "xai|grok-5|beta": "xai-2"})
+	used("key-a", "alpha", "xai", "grok-5", "")
+	used("key-b", "beta", "xai", "grok-5", "")
 	cfg, fake := usageServer(t, xaiPaceBody(10, time.Now().Add(48*time.Hour)))
 
 	var builds atomic.Int32
@@ -39,7 +42,7 @@ func TestConcurrentUsageMissesShareOneBuild(t *testing.T) {
 		wg.Add(1)
 		go func(i int, key, session string) {
 			defer wg.Done()
-			raw, err := handleUsage(newStateLike(cfg), authenticatedClient{KeyHint: key, Permissions: []string{permissionUsage}},
+			raw, err := handleUsage(newStateLike(cfg), testClient(key),
 				url.Values{"session": {session}, "model": {"grok-5"}}, contractLatest)
 			if err != nil {
 				t.Error(err)
@@ -80,7 +83,7 @@ func TestConcurrentUsageMissesShareOneBuild(t *testing.T) {
 	if a.Session == nil || b.Session == nil || a.Session.AuthIndex != "xai-1" || b.Session.AuthIndex != "xai-2" {
 		t.Fatalf("sessions = %+v / %+v, want each client's own binding", a.Session, b.Session)
 	}
-	if a.Client == nil || b.Client == nil || a.Client.KeyHint != "key-a" || b.Client.KeyHint != "key-b" {
+	if a.Client == nil || b.Client == nil || a.Client.KeyHint != maskKey("key-a") || b.Client.KeyHint != maskKey("key-b") {
 		t.Fatalf("clients = %+v / %+v", a.Client, b.Client)
 	}
 }

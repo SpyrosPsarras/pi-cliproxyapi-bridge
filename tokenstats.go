@@ -11,6 +11,11 @@ import (
 type usageRecord struct {
 	Provider string `json:"Provider"`
 	Model    string `json:"Model"`
+	// Alias, APIKey and SessionID feed the session ledger: the model name the
+	// client asked for, the client key that sent the request and its session.
+	Alias     string `json:"Alias"`
+	APIKey    string `json:"APIKey"`
+	SessionID string `json:"SessionID"`
 	Detail   struct {
 		InputTokens     int64 `json:"InputTokens"`
 		OutputTokens    int64 `json:"OutputTokens"`
