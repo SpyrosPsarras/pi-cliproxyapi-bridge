@@ -573,6 +573,25 @@ For an arm64 CLIProxyAPI image, build with `PLATFORM=linux/arm64 ./build.sh`.
 Building for a platform other than the Docker host's needs QEMU/binfmt
 emulation.
 
+## Rollout gate: request body limit
+
+Do not load this plugin on a production proxy until CLIProxyAPI v8 has a
+nonzero `server.max-request-body-bytes` in `config.yaml` (the default `0` is
+unlimited). The host clones and serializes the request body and allocates a
+native buffer for the plugin call before the plugin can decline the request,
+and a host out-of-memory cannot be recovered by the plugin. So the host limit
+is the only guard against an oversized body:
+
+- choose the limit for legitimate requests (large prompts, images as base64),
+  concurrency and memory headroom, and keep any ingress proxy limit
+  consistent with it;
+- do not copy the plugin's 256 MiB envelope limit into the raw body limit:
+  JSON, base64, headers and metadata make the envelope larger than the body;
+- verify in a disposable environment that normal large requests still succeed
+  and that an over-limit request gets HTTP 413 before plugin dispatch.
+
+This plugin does not change that setting.
+
 ## Deploy without restarting CLIProxyAPI
 
 CLIProxyAPI watches `config.yaml` (and the auth dir) with fsnotify. A reload
