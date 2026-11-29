@@ -60,7 +60,13 @@ import (
 
 const (
 	pluginName    = "pi-bridge"
-	pluginVersion = "0.10.0"
+	pluginVersion = "0.11.0"
+
+	// pluginSchemaVersion is pinned rather than taken from the SDK, so an SDK
+	// bump never silently changes how the host talks to the plugin. 6 is the
+	// first schema whose management JSON responses are passed through without
+	// HTML escaping; nothing newer gates a capability this plugin declares.
+	pluginSchemaVersion = pluginabi.SchemaVersionRawManagementResponse
 
 	routePanel        = "/panel"
 	routeCapabilities = "/capabilities"
@@ -315,7 +321,7 @@ func pluginRegistration() registration {
 	)
 
 	return registration{
-		SchemaVersion: pluginabi.SchemaVersion,
+		SchemaVersion: pluginSchemaVersion,
 		Metadata: pluginapi.Metadata{
 			Name:             pluginName,
 			Version:          pluginVersion,
