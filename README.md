@@ -206,9 +206,10 @@ for another model no longer hides the tier that actually serves this one.
 A credential registers the model when one of its registered ids equals it
 (case-insensitive, as the host compares): an id registered only as
 `codex/gpt-6.2-terra` does not serve `gpt-6.2-terra`, and the reverse.
-Registrations come from the host's `host.auth.models` on the same refresh as
-the rest of the document. Without `model`, for providers that do not serve the
-model, or when the registrations could not be read, the view is a
+Registrations come from the host's `host.auth.models`, read with the rest of
+the document (concurrent refreshes share one read started less than two seconds
+earlier). Without `model`, for providers that do not serve the model, or when
+the registrations could not be read within two seconds, the view is a
 provider-level estimate, not a promise of which account serves. Two host
 inputs are not visible to plugins in v8.1.8 and are not modelled: per-model
 cooldowns of a credential whose other models are still schedulable, and

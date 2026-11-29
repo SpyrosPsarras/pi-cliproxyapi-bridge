@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
@@ -78,6 +79,66 @@ type routingSnapshot struct {
 // authModelsFetcher reads the models each credential registers; tests
 // replace it.
 var authModelsFetcher = fetchAuthModels
+
+// authModelsWait bounds how long a quota build waits for registrations.
+// The native call cannot be cancelled, so a build that times out goes on
+// without them; tests shorten it.
+var authModelsWait = 2 * time.Second
+
+// authModelsCall is the one outstanding host.auth.models call.
+type authModelsCall struct {
+	started time.Time
+	done    chan struct{}
+	models  map[string][]string
+	err     error
+}
+
+var (
+	authModelsMu       sync.Mutex
+	authModelsInFlight *authModelsCall
+)
+
+// authModelsWithin returns the credentials' registrations, or nil when they
+// are not available within authModelsWait. At most one native call is
+// outstanding at a time: a build joins a call started less than
+// authModelsWait ago and otherwise, while an older call is still stuck,
+// goes on at once without registrations. The answer is only ever used by
+// the build that waited for it, so a late result never changes a document
+// already published.
+func authModelsWithin(wait time.Duration) map[string][]string {
+	now := time.Now()
+	authModelsMu.Lock()
+	call := authModelsInFlight
+	if call == nil {
+		call = &authModelsCall{started: now, done: make(chan struct{})}
+		authModelsInFlight = call
+		go func() {
+			models, err := authModelsFetcher()
+			authModelsMu.Lock()
+			call.models, call.err = models, err
+			authModelsInFlight = nil
+			authModelsMu.Unlock()
+			close(call.done)
+		}()
+	}
+	authModelsMu.Unlock()
+
+	remaining := wait - now.Sub(call.started)
+	if remaining <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(remaining)
+	defer timer.Stop()
+	select {
+	case <-call.done:
+		if call.err != nil {
+			return nil
+		}
+		return call.models
+	case <-timer.C:
+		return nil
+	}
+}
 
 func fetchAuthModels() (map[string][]string, error) {
 	raw, err := callHost(pluginabi.MethodHostAuthModels, pluginapi.HostAuthModelsRequest{})
