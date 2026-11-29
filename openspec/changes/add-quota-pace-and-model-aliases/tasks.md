@@ -1,6 +1,6 @@
 ## 1. Platform
 
-- [ ] 1.1 Bump the SDK to `CLIProxyAPI/v8 v8.1.8`, declare registration schema 6, version 0.11.0; verify with `go vet ./... && go test -count=1 ./...` and a successful `./build.sh`.
+- [x] 1.1 Bump the SDK to `CLIProxyAPI/v8 v8.1.8`, declare registration schema 6, version 0.11.0; verify with `go vet ./... && go test -count=1 ./...` and a successful `./build.sh`.
 
 ## 2. Quota pace
 
