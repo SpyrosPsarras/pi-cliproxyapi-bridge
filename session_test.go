@@ -64,8 +64,8 @@ func used(key, session, provider, model, alias string) {
 func TestSessionBoundToAccount(t *testing.T) {
 	resetSessions(t)
 	withHostModels(t, sampleModels)
-	withAffinity(t, map[string]string{"claude|claude-opus-5-5|s1": "abc"})
-	used("key-a", "s1", "claude", "claude-opus-5-5", "")
+	withAffinity(t, map[string]string{"claude|claude-opus-5-5|claude:s1": "abc"})
+	used("key-a", "claude:s1", "claude", "claude-opus-5-5", "")
 	got := lookupSession(defaultConfig(), testClient("key-a"), "s1", "claude-opus-5-5", "")
 	if got.Status != "bound" || got.AuthIndex != "abc" {
 		t.Fatalf("session = %+v, want bound to abc", got)
@@ -102,8 +102,8 @@ func TestSessionBindingIsVisibleOnlyToTheKeyThatUsedIt(t *testing.T) {
 func TestSessionAliasWithExplicitProvider(t *testing.T) {
 	resetSessions(t)
 	withHostModels(t, sampleModels)
-	fake := withAffinity(t, map[string]string{"claude|claude-haiku-5-5|s": "h-1"})
-	used("k", "s", "claude", "claude-haiku-5-5", "haiku")
+	fake := withAffinity(t, map[string]string{"claude|claude-haiku-5-5|claude:s": "h-1"})
+	used("k", "claude:s", "claude", "claude-haiku-5-5", "haiku")
 
 	got := lookupSession(defaultConfig(), testClient("k"), "s", "haiku", "Claude")
 	if got.Status != "bound" || got.AuthIndex != "h-1" {
@@ -123,13 +123,13 @@ func TestSessionConflictingProvidersIsAmbiguous(t *testing.T) {
 	resetSessions(t)
 	withHostModels(t, sampleModels) // claude-sonnet-5-5 on claude and antigravity
 	withAffinity(t, map[string]string{
-		"claude|claude-sonnet-5-5|s":      "c-1",
-		"antigravity|claude-sonnet-5-5|s": "ag-1",
-		"claude|claude-sonnet-5-5|t":      "same",
-		"antigravity|claude-sonnet-5-5|t": "same",
+		"claude|claude-sonnet-5-5|claude:s":      "c-1",
+		"antigravity|claude-sonnet-5-5|claude:s": "ag-1",
+		"claude|claude-sonnet-5-5|claude:t":      "same",
+		"antigravity|claude-sonnet-5-5|claude:t": "same",
 	})
-	used("k", "s", "claude", "claude-sonnet-5-5", "")
-	used("k", "t", "claude", "claude-sonnet-5-5", "")
+	used("k", "claude:s", "claude", "claude-sonnet-5-5", "")
+	used("k", "claude:t", "claude", "claude-sonnet-5-5", "")
 	if got := lookupSession(defaultConfig(), testClient("k"), "s", "claude-sonnet-5-5", ""); got.Status != "ambiguous" || got.AuthIndex != "" {
 		t.Fatalf("conflicting bindings = %+v, want ambiguous", got)
 	}
@@ -145,7 +145,7 @@ func TestSessionProviderResolution(t *testing.T) {
 	resetSessions(t)
 	withHostModels(t, sampleModels)
 	fake := withAffinity(t, nil)
-	used("k", "s", "", "", "")
+	used("k", "claude:s", "", "", "")
 
 	lookupSession(defaultConfig(), testClient("k"), "s", "haiku", "") // alias -> claude-haiku-5-5 on claude
 	if last := fake.calls[len(fake.calls)-1]; last.Provider != "claude" || last.Model != "claude-haiku-5-5" {
@@ -168,7 +168,7 @@ func TestSessionProviderResolution(t *testing.T) {
 func TestSessionLookupFailureIsUnsupported(t *testing.T) {
 	resetSessions(t)
 	withHostModels(t, sampleModels)
-	used("k", "s", "claude", "claude-opus-5-5", "")
+	used("k", "claude:s", "claude", "claude-opus-5-5", "")
 	saved := affinityLookup
 	affinityLookup = func(pluginapi.HostAffinityLookupRequest) (pluginapi.HostAffinityLookupResponse, error) {
 		return pluginapi.HostAffinityLookupResponse{}, errTest
@@ -217,10 +217,10 @@ func TestUsageSessionsShareOneUpstreamFetch(t *testing.T) {
 	resetPaceStore(t)
 	resetSessions(t)
 	withHostModels(t, []registeredModel{{"xai", "grok-5"}})
-	withAffinity(t, map[string]string{"xai|grok-5|alpha": "xai-1"})
+	withAffinity(t, map[string]string{"xai|grok-5|header:alpha": "xai-1"})
 	cfg, fake := usageServer(t, xaiPaceBody(10, time.Now().Add(48*time.Hour)))
-	used("k", "alpha", "xai", "grok-5", "")
-	used("k", "beta", "xai", "grok-5", "")
+	used("k", "header:alpha", "xai", "grok-5", "")
+	used("k", "header:beta", "xai", "grok-5", "")
 
 	first := serveUsage(t, cfg, url.Values{"session": {"alpha"}, "model": {"grok-5"}}, contractLatest)
 	second := serveUsage(t, cfg, url.Values{"session": {"beta"}, "model": {"grok-5"}}, contractLatest)

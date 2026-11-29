@@ -52,7 +52,10 @@ type affinityTarget struct {
 // session within the TTL gets an answer, and the host is asked about the
 // exact identity that key used, never another namespace with the same
 // suffix. For any other caller the session is "unbound" and the host is not
-// asked, so a session id alone discloses nothing.
+// asked, so a session id alone discloses nothing. An observed identity
+// without a known prefix is "unbound" too: the host searches a bare id
+// across every prefix and does not say which one matched, so its answer
+// could name a namespace this key never used.
 //
 // The host keys bindings by provider and model. The model is the routed one:
 // an alias is resolved whether or not a provider was given, and the routes
@@ -64,7 +67,7 @@ type affinityTarget struct {
 // nothing about which one this session used.
 func lookupSession(cfg pluginConfig, client authenticatedClient, sessionID, model, provider string) *sessionBinding {
 	identity, routes, owned := sessions.sessionFor(sessionID, client.key)
-	if !owned {
+	if !owned || bareSessionID(identity) == identity {
 		return &sessionBinding{Status: pluginapi.HostAffinityStatusUnbound}
 	}
 

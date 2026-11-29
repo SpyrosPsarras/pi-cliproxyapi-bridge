@@ -62,18 +62,40 @@ func TestSessionBareIDMatchingTwoIdentitiesIsUnbound(t *testing.T) {
 	}
 }
 
+// Review 3, finding 1: an observation without a known prefix cannot be
+// asked about exactly, because the host expands a bare id across every
+// prefix and its answer does not say which identity matched. Such a session
+// reads as unbound and the host is not asked, whether the caller uses the
+// bare id or a prefixed form of it.
+func TestSessionBareObservationIsUnboundWithoutAsking(t *testing.T) {
+	resetSessions(t)
+	withHostModels(t, sampleModels)
+	// The host would answer the bare id with another namespace's binding.
+	fake := withAffinity(t, map[string]string{"claude|claude-opus-5-5|X": "victim"})
+	used("k", "X", "claude", "claude-opus-5-5", "")
+
+	for _, asked := range []string{"X", "codex:X", "claude:X"} {
+		if got := lookupSession(defaultConfig(), testClient("k"), asked, "claude-opus-5-5", ""); got.Status != "unbound" || got.AuthIndex != "" {
+			t.Fatalf("bare observation asked as %q = %+v, want unbound", asked, got)
+		}
+	}
+	if n := fake.callCount(); n != 0 {
+		t.Fatalf("the host was asked %d times about an identity it cannot look up exactly", n)
+	}
+}
+
 // A key's permission expires with its own last request in the session;
 // another key's traffic in the same session does not keep it alive.
 func TestSessionOwnershipExpiresPerKey(t *testing.T) {
 	resetSessions(t)
 	withHostModels(t, sampleModels)
-	withAffinity(t, map[string]string{"claude|claude-opus-5-5|s": "abc"})
+	withAffinity(t, map[string]string{"claude|claude-opus-5-5|claude:s": "abc"})
 	now := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
 	sessions.now = func() time.Time { return now }
 
-	used("key-a", "s", "claude", "claude-opus-5-5", "")
+	used("key-a", "claude:s", "claude", "claude-opus-5-5", "")
 	now = now.Add(sessionLedgerTTL - time.Hour)
-	used("key-b", "s", "claude", "claude-opus-5-5", "")
+	used("key-b", "claude:s", "claude", "claude-opus-5-5", "")
 	now = now.Add(2 * time.Hour) // key-a is past the TTL, key-b is not
 
 	if got := lookupSession(defaultConfig(), testClient("key-a"), "s", "claude-opus-5-5", ""); got.Status != "unbound" {

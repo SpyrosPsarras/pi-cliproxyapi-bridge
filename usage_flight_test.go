@@ -18,9 +18,9 @@ func TestConcurrentUsageMissesShareOneBuild(t *testing.T) {
 	resetPaceStore(t)
 	resetSessions(t)
 	withHostModels(t, []registeredModel{{"xai", "grok-5"}})
-	withAffinity(t, map[string]string{"xai|grok-5|alpha": "xai-1", "xai|grok-5|beta": "xai-2"})
-	used("key-a", "alpha", "xai", "grok-5", "")
-	used("key-b", "beta", "xai", "grok-5", "")
+	withAffinity(t, map[string]string{"xai|grok-5|header:alpha": "xai-1", "xai|grok-5|header:beta": "xai-2"})
+	used("key-a", "header:alpha", "xai", "grok-5", "")
+	used("key-b", "header:beta", "xai", "grok-5", "")
 	cfg, fake := usageServer(t, xaiPaceBody(10, time.Now().Add(48*time.Hour)))
 
 	var builds atomic.Int32

@@ -14,13 +14,13 @@ type affinityAnswer struct {
 }
 
 // withAffinityAnswers makes the host answer claude-sonnet-5-5 lookups for
-// session "s" per provider, with real statuses and errors.
+// session "claude:s" per provider, with real statuses and errors.
 func withAffinityAnswers(t *testing.T, answers map[string]affinityAnswer) {
 	t.Helper()
 	saved := affinityLookup
 	affinityLookup = func(req pluginapi.HostAffinityLookupRequest) (pluginapi.HostAffinityLookupResponse, error) {
 		a, ok := answers[req.Provider]
-		if !ok || req.SessionID != "s" || req.Model != "claude-sonnet-5-5" {
+		if !ok || req.SessionID != "claude:s" || req.Model != "claude-sonnet-5-5" {
 			return pluginapi.HostAffinityLookupResponse{Status: pluginapi.HostAffinityStatusUnbound}, nil
 		}
 		if a.err != nil {
@@ -54,7 +54,7 @@ func TestSessionBoundNeverOverridesTheOtherCandidates(t *testing.T) {
 			resetSessions(t)
 			withHostModels(t, sampleModels)
 			withAffinityAnswers(t, map[string]affinityAnswer{"claude": bound, "antigravity": tc.other})
-			used("k", "s", "claude", "claude-sonnet-5-5", "")
+			used("k", "claude:s", "claude", "claude-sonnet-5-5", "")
 
 			got := lookupSession(defaultConfig(), testClient("k"), "s", "claude-sonnet-5-5", "")
 			if got.Status != tc.want {
@@ -87,7 +87,7 @@ func TestSessionUnboundOutcomes(t *testing.T) {
 			resetSessions(t)
 			withHostModels(t, sampleModels)
 			withAffinityAnswers(t, map[string]affinityAnswer{"claude": tc.claude, "antigravity": tc.other})
-			used("k", "s", "claude", "claude-sonnet-5-5", "")
+			used("k", "claude:s", "claude", "claude-sonnet-5-5", "")
 			if got := lookupSession(defaultConfig(), testClient("k"), "s", "claude-sonnet-5-5", ""); got.Status != tc.want || got.AuthIndex != "" {
 				t.Fatalf("session = %+v, want %s", got, tc.want)
 			}

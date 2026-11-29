@@ -162,7 +162,9 @@ Identities are exact: `codex:X` and `claude:X` are different sessions even
 though they share a suffix. A `session` value with a host prefix must match an
 identity the key used; a bare value picks the key's one identity with that
 suffix and reads as `unbound` when the key used several. The host is asked about
-the identity picked.
+the identity picked. An identity the key was served under without a host
+prefix reads as `unbound` and the host is not asked: the host looks a bare id up
+under every prefix and does not say which one matched.
 
 The host keys bindings by provider and model. A family alias is resolved to the
 model it routes to, with or without `provider`. Without `provider` the plugin
