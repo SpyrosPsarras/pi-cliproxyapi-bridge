@@ -48,8 +48,10 @@ type affinityTarget struct {
 // lookupSession reports which credential a session is bound to, for the
 // client asking.
 //
-// Only a client key the session ledger has seen using the session gets an
-// answer; for any other caller the session is "unbound" and the host is not
+// Only a client key the session ledger has seen being served under the
+// session within the TTL gets an answer, and the host is asked about the
+// exact identity that key used, never another namespace with the same
+// suffix. For any other caller the session is "unbound" and the host is not
 // asked, so a session id alone discloses nothing.
 //
 // The host keys bindings by provider and model. The model is the routed one:
@@ -61,7 +63,7 @@ type affinityTarget struct {
 // which one this session used. A lookup the host cannot answer at all is
 // "unsupported".
 func lookupSession(cfg pluginConfig, client authenticatedClient, sessionID, model, provider string) *sessionBinding {
-	routes, owned := sessions.routesFor(sessionID, client.key)
+	identity, routes, owned := sessions.sessionFor(sessionID, client.key)
 	if !owned {
 		return &sessionBinding{Status: pluginapi.HostAffinityStatusUnbound}
 	}
@@ -103,7 +105,7 @@ func lookupSession(cfg pluginConfig, client authenticatedClient, sessionID, mode
 	var authIndex string
 	best := &sessionBinding{Status: pluginapi.HostAffinityStatusUnsupported}
 	for _, t := range targets {
-		resp, err := affinityLookup(pluginapi.HostAffinityLookupRequest{Provider: t.provider, Model: t.model, SessionID: sessionID})
+		resp, err := affinityLookup(pluginapi.HostAffinityLookupRequest{Provider: t.provider, Model: t.model, SessionID: identity})
 		if err != nil {
 			continue
 		}

@@ -151,11 +151,18 @@ request carries `session=<id>` and `model=<model>` (optionally `provider=`):
 
 A binding is only shown to the client key that used the session. The host's
 affinity lookup knows nothing about callers, so the plugin keeps its own record
-from the usage events it receives (client key, session, provider and model of
-every served request; bounded, sessions forgotten after 24 hours). A session the
-calling key has not sent a request in reads as `unbound` and the host is not
-asked. A client therefore sees its binding once its first request in the session
-has completed.
+from the usage events it receives (client key, exact session identity, provider
+and model of every successfully served request; bounded). A key keeps access for
+24 hours after its own last request in the session; another key's traffic does
+not extend it, and failed requests grant nothing. A session the calling key has
+not been served under reads as `unbound` and the host is not asked. A client
+therefore sees its binding once its first request in the session has completed.
+
+Identities are exact: `codex:X` and `claude:X` are different sessions even
+though they share a suffix. A `session` value with a host prefix must match an
+identity the key used; a bare value picks the key's one identity with that
+suffix and reads as `unbound` when the key used several. The host is asked about
+the identity picked.
 
 The host keys bindings by provider and model. A family alias is resolved to the
 model it routes to, with or without `provider`. Without `provider` the plugin

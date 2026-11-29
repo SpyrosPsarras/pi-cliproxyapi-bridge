@@ -13,22 +13,32 @@ import (
 // that session's account binding. The ledger is fed from usage.handle, whose
 // records carry the authenticated client key, the session and the provider
 // and model that actually served the request.
+//
+// Ownership is per client key and per exact session identity the host
+// reported: a key may see a binding only for an identity that same key was
+// served under within the TTL. Another key's traffic never extends it, and
+// an identity in another namespace with the same suffix ("codex:X" versus
+// "claude:X") is a different session.
 
 const (
-	// sessionLedgerTTL is how long a session is remembered after its last
-	// request.
+	// sessionLedgerTTL is how long a key keeps access to a session after its
+	// own last served request in it.
 	sessionLedgerTTL = 24 * time.Hour
 	// sessionLedgerMax bounds the sessions remembered; the least recently
 	// used is forgotten first.
 	sessionLedgerMax = 4096
-	// sessionKeysMax and sessionRoutesMax bound one session's entry.
-	sessionKeysMax   = 4
-	sessionRoutesMax = 8
+	// sessionKeysMax, sessionIdentitiesMax and sessionRoutesMax bound one
+	// session's entry: keys per session, identities per key, routes per
+	// identity.
+	sessionKeysMax       = 4
+	sessionIdentitiesMax = 4
+	sessionRoutesMax     = 8
 )
 
 // sessionPrefixes are the identity prefixes the host may put in front of a
-// session id (sdk/cliproxy/session.CandidateSessionPrefixes in v8.1.8). A
-// client and a usage record can name the same session with or without one.
+// session id (sdk/cliproxy/session.CandidateSessionPrefixes in v8.1.8). An
+// id carrying one names exactly that identity; a bare id is the host's
+// convenience form for any of them.
 var sessionPrefixes = []string{
 	"lcp:v1:", "lcp:",
 	"codex:", "claude:", "header:", "session:",
@@ -62,9 +72,16 @@ type sessionRoute struct {
 	alias    string
 }
 
-type sessionEntry struct {
-	keys     map[keyDigest]time.Time
+// sessionObservation is one key's use of one exact session identity.
+type sessionObservation struct {
+	lastSeen time.Time
 	routes   map[sessionRoute]time.Time
+}
+
+// sessionEntry holds every identity that reduces to one bare session id,
+// per client key. lastSeen only orders eviction; it grants nothing.
+type sessionEntry struct {
+	seen     map[keyDigest]map[string]*sessionObservation
 	lastSeen time.Time
 }
 
@@ -89,10 +106,12 @@ func (l *sessionLedger) clock() time.Time {
 }
 
 // observe records one served request. Records without a client key or a
-// session prove nothing and are ignored.
+// session prove nothing and are ignored, and so are failed ones: a request
+// that was not served did not use the session.
 func (l *sessionLedger) observe(rec usageRecord) {
-	session := bareSessionID(rec.SessionID)
-	if session == "" || strings.TrimSpace(rec.APIKey) == "" {
+	identity := strings.TrimSpace(rec.SessionID)
+	session := bareSessionID(identity)
+	if rec.Failed || session == "" || strings.TrimSpace(rec.APIKey) == "" {
 		return
 	}
 	key := digestKey(rec.APIKey)
@@ -108,16 +127,53 @@ func (l *sessionLedger) observe(rec usageRecord) {
 	entry, ok := l.entries[session]
 	if !ok {
 		l.makeRoom(now)
-		entry = &sessionEntry{keys: map[keyDigest]time.Time{}, routes: map[sessionRoute]time.Time{}}
+		entry = &sessionEntry{seen: map[keyDigest]map[string]*sessionObservation{}}
 		l.entries[session] = entry
 	}
 	entry.lastSeen = now
-	entry.keys[key] = now
-	trimOldest(entry.keys, sessionKeysMax)
-	if route.provider != "" && route.model != "" {
-		entry.routes[route] = now
-		trimOldest(entry.routes, sessionRoutesMax)
+	entry.pruneExpired(now)
+
+	byIdentity, ok := entry.seen[key]
+	if !ok {
+		byIdentity = map[string]*sessionObservation{}
+		entry.seen[key] = byIdentity
 	}
+	obs, ok := byIdentity[identity]
+	if !ok {
+		obs = &sessionObservation{routes: map[sessionRoute]time.Time{}}
+		byIdentity[identity] = obs
+	}
+	obs.lastSeen = now
+	if route.provider != "" && route.model != "" {
+		obs.routes[route] = now
+		trimOldest(obs.routes, sessionRoutesMax)
+	}
+	trimOldestBy(byIdentity, sessionIdentitiesMax, func(o *sessionObservation) time.Time { return o.lastSeen })
+	trimOldestBy(entry.seen, sessionKeysMax, latestObservation)
+}
+
+// pruneExpired drops observations past the TTL, and keys left with none.
+func (e *sessionEntry) pruneExpired(now time.Time) {
+	for key, byIdentity := range e.seen {
+		for id, obs := range byIdentity {
+			if now.Sub(obs.lastSeen) > sessionLedgerTTL {
+				delete(byIdentity, id)
+			}
+		}
+		if len(byIdentity) == 0 {
+			delete(e.seen, key)
+		}
+	}
+}
+
+func latestObservation(byIdentity map[string]*sessionObservation) time.Time {
+	var latest time.Time
+	for _, obs := range byIdentity {
+		if obs.lastSeen.After(latest) {
+			latest = obs.lastSeen
+		}
+	}
+	return latest
 }
 
 // makeRoom drops expired sessions, then the least recently used one, so a
@@ -143,40 +199,61 @@ func (l *sessionLedger) makeRoom(now time.Time) {
 }
 
 func trimOldest[K comparable](m map[K]time.Time, max int) {
+	trimOldestBy(m, max, func(at time.Time) time.Time { return at })
+}
+
+func trimOldestBy[K comparable, V any](m map[K]V, max int, at func(V) time.Time) {
 	for len(m) > max {
 		var oldest K
 		var oldestAt time.Time
 		first := true
-		for k, at := range m {
-			if first || at.Before(oldestAt) {
-				oldest, oldestAt, first = k, at, false
+		for k, v := range m {
+			if t := at(v); first || t.Before(oldestAt) {
+				oldest, oldestAt, first = k, t, false
 			}
 		}
 		delete(m, oldest)
 	}
 }
 
-// routesFor returns the routes a session used when the given client key is
-// one that used it, and false otherwise: a session the caller never used is
-// indistinguishable from an unknown one.
-func (l *sessionLedger) routesFor(sessionID string, key keyDigest) ([]sessionRoute, bool) {
-	session := bareSessionID(sessionID)
+// sessionFor resolves the session id a client asked about to the exact
+// identity the given key was served under, with the routes it was served
+// by. An id with a host prefix must match an observed identity exactly; a
+// bare id selects the key's one unexpired identity that reduces to it, and
+// selects nothing when there are several. A session the caller has not used
+// within the TTL is indistinguishable from an unknown one.
+func (l *sessionLedger) sessionFor(sessionID string, key keyDigest) (string, []sessionRoute, bool) {
+	requested := strings.TrimSpace(sessionID)
+	session := bareSessionID(requested)
 	if session == "" {
-		return nil, false
+		return "", nil, false
 	}
+	exact := requested != session
 	now := l.clock()
+
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	entry, ok := l.entries[session]
-	if !ok || now.Sub(entry.lastSeen) > sessionLedgerTTL {
-		return nil, false
+	if !ok {
+		return "", nil, false
 	}
-	if _, owned := entry.keys[key]; !owned {
-		return nil, false
+	var identity string
+	var match *sessionObservation
+	for id, obs := range entry.seen[key] {
+		if now.Sub(obs.lastSeen) > sessionLedgerTTL || (exact && id != requested) {
+			continue
+		}
+		if match != nil {
+			return "", nil, false
+		}
+		identity, match = id, obs
 	}
-	routes := make([]sessionRoute, 0, len(entry.routes))
-	for r := range entry.routes {
+	if match == nil {
+		return "", nil, false
+	}
+	routes := make([]sessionRoute, 0, len(match.routes))
+	for r := range match.routes {
 		routes = append(routes, r)
 	}
-	return routes, true
+	return identity, routes, true
 }

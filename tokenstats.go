@@ -16,7 +16,9 @@ type usageRecord struct {
 	Alias     string `json:"Alias"`
 	APIKey    string `json:"APIKey"`
 	SessionID string `json:"SessionID"`
-	Detail    struct {
+	// Failed requests did not serve the session, so they prove no use of it.
+	Failed bool `json:"Failed"`
+	Detail struct {
 		InputTokens     int64 `json:"InputTokens"`
 		OutputTokens    int64 `json:"OutputTokens"`
 		ReasoningTokens int64 `json:"ReasoningTokens"`

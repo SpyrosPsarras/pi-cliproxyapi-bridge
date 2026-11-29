@@ -35,7 +35,7 @@ For contract v2 the bridge SHALL add a `pace` object to every quota group whose 
 - **THEN** the response contains no `pace` fields and is byte-identical to the response without this feature
 
 ### Requirement: Usage reports the session-bound account
-When the `usage` request carries `session=<id>` and `model=<model>` query parameters, the bridge SHALL ask the host affinity lookup for that session and SHALL add `session: {status, authIndex}` to the contract v2 document, where `status` is the host's outcome (`bound`, `unbound`, `ambiguous`, `unsupported`). The binding SHALL only be reported to a client key that the host's usage records show sent a request in that session; for any other caller the status SHALL be `unbound` without a host lookup. An alias SHALL be resolved to its routed model whether or not `provider` is given, and without `provider` the status SHALL be `bound` only when every candidate provider names the same account, `ambiguous` otherwise.
+When the `usage` request carries `session=<id>` and `model=<model>` query parameters, the bridge SHALL ask the host affinity lookup for that session and SHALL add `session: {status, authIndex}` to the contract v2 document, where `status` is the host's outcome (`bound`, `unbound`, `ambiguous`, `unsupported`). The binding SHALL only be reported to a client key that the host's usage records show was successfully served under that exact session identity within the last 24 hours, counted from that key's own latest request; another key's traffic SHALL NOT extend it. A session id carrying a host identity prefix (for example `codex:`) SHALL match only that identity; a bare id SHALL select the caller's one unexpired identity that reduces to it, and none when there are several. The host SHALL be asked about the selected exact identity. For any other caller the status SHALL be `unbound` without a host lookup. An alias SHALL be resolved to its routed model whether or not `provider` is given, and without `provider` the status SHALL be `bound` only when every candidate provider names the same account, `ambiguous` otherwise.
 
 #### Scenario: Session bound to an account
 - **WHEN** a client requests usage with a session id that the host has bound to auth index `abc`
@@ -44,6 +44,14 @@ When the `usage` request carries `session=<id>` and `model=<model>` query parame
 #### Scenario: Another key knows the session id
 - **WHEN** a client key that never sent a request in a session asks for that session's binding
 - **THEN** the document contains `session.status = "unbound"` and no `authIndex`
+
+#### Scenario: Same suffix in another namespace
+- **WHEN** key A was served under `codex:X`, key B under `claude:X`, and key B asks for `codex:X`
+- **THEN** key B's document contains `session.status = "unbound"` and the host is not asked
+
+#### Scenario: Ownership expires per key
+- **WHEN** key A's last request in a session is older than 24 hours while key B still uses the session
+- **THEN** key A's document contains `session.status = "unbound"`
 
 #### Scenario: Different accounts on two providers
 - **WHEN** a concrete model is served by two providers and the session is bound to a different account on each

@@ -77,7 +77,8 @@ func TestSessionBoundToAccount(t *testing.T) {
 func TestSessionBindingIsVisibleOnlyToTheKeyThatUsedIt(t *testing.T) {
 	resetSessions(t)
 	withHostModels(t, sampleModels)
-	fake := withAffinity(t, map[string]string{"claude|claude-opus-5-5|s1": "abc"})
+	// The host is asked about the exact identity key-a was served under.
+	fake := withAffinity(t, map[string]string{"claude|claude-opus-5-5|claude:s1": "abc"})
 	used("key-a", "claude:s1", "claude", "claude-opus-5-5", "")
 
 	if got := lookupSession(defaultConfig(), testClient("key-a"), "s1", "claude-opus-5-5", ""); got.Status != "bound" {
@@ -190,9 +191,25 @@ func TestSessionLedgerIsBounded(t *testing.T) {
 	for i := 0; i < sessionKeysMax+3; i++ {
 		l.observe(usageRecord{APIKey: "k" + strconv.Itoa(i), SessionID: "shared", Provider: "claude", Model: "m" + strconv.Itoa(i)})
 	}
+	for i := 0; i < sessionIdentitiesMax+3; i++ {
+		l.observe(usageRecord{APIKey: "k0", SessionID: sessionPrefixes[i] + "shared", Provider: "claude", Model: "m"})
+	}
+	for i := 0; i < sessionRoutesMax+3; i++ {
+		l.observe(usageRecord{APIKey: "k0", SessionID: "shared", Provider: "claude", Model: "r" + strconv.Itoa(i)})
+	}
 	e := l.entries["shared"]
-	if len(e.keys) > sessionKeysMax || len(e.routes) > sessionRoutesMax {
-		t.Fatalf("entry holds %d keys and %d routes", len(e.keys), len(e.routes))
+	if len(e.seen) > sessionKeysMax {
+		t.Fatalf("entry holds %d keys, max %d", len(e.seen), sessionKeysMax)
+	}
+	for _, byIdentity := range e.seen {
+		if len(byIdentity) > sessionIdentitiesMax {
+			t.Fatalf("key holds %d identities, max %d", len(byIdentity), sessionIdentitiesMax)
+		}
+		for _, obs := range byIdentity {
+			if len(obs.routes) > sessionRoutesMax {
+				t.Fatalf("identity holds %d routes, max %d", len(obs.routes), sessionRoutesMax)
+			}
+		}
 	}
 }
 
