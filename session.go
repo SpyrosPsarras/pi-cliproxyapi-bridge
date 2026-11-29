@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
@@ -13,9 +14,41 @@ import (
 // from, so the client can show the quota it is actually spending.
 type sessionBinding struct {
 	// Status is the host's outcome: bound, unbound, ambiguous or unsupported.
-	Status string `json:"status"`
+	// Omitted only when the request named a session but no model, so no
+	// lookup was made and only LastServed is reported.
+	Status string `json:"status,omitempty"`
 	// AuthIndex matches an account's authIndex in the same document when bound.
 	AuthIndex string `json:"authIndex,omitempty"`
+	// LastServed is the account that served this client key's latest
+	// successful request in the session, from the host's usage records.
+	LastServed *lastServed `json:"lastServed,omitempty"`
+}
+
+// lastServed is where the session's latest request actually went, which can
+// differ from the binding after a fallback.
+type lastServed struct {
+	AuthIndex string `json:"authIndex"`
+	Provider  string `json:"provider"`
+	// At is the request time (RFC 3339).
+	At string `json:"at"`
+}
+
+// attachLastServed adds the session's last-served account for the client key
+// asking, creating the binding when no lookup was made.
+func attachLastServed(binding *sessionBinding, client authenticatedClient, sessionID string) *sessionBinding {
+	served, ok := sessions.lastServedFor(sessionID, client.key)
+	if !ok {
+		return binding
+	}
+	if binding == nil {
+		binding = &sessionBinding{}
+	}
+	binding.LastServed = &lastServed{
+		AuthIndex: served.authIndex,
+		Provider:  served.provider,
+		At:        served.at.UTC().Format(time.RFC3339),
+	}
+	return binding
 }
 
 // affinityLookup is the host.affinity.lookup callback; tests replace it.

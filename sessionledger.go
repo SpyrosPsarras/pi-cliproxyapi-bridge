@@ -62,9 +62,21 @@ type sessionRoute struct {
 	alias    string
 }
 
+// servedRecord is the account that served a client key's latest successful
+// request in a session.
+type servedRecord struct {
+	authIndex string
+	provider  string
+	model     string
+	at        time.Time
+}
+
 type sessionEntry struct {
-	keys     map[keyDigest]time.Time
-	routes   map[sessionRoute]time.Time
+	keys   map[keyDigest]time.Time
+	routes map[sessionRoute]time.Time
+	// served is kept per client key, so one key never sees the account
+	// another key's requests were served by. Its keys are a subset of keys.
+	served   map[keyDigest]servedRecord
 	lastSeen time.Time
 }
 
@@ -108,16 +120,41 @@ func (l *sessionLedger) observe(rec usageRecord) {
 	entry, ok := l.entries[session]
 	if !ok {
 		l.makeRoom(now)
-		entry = &sessionEntry{keys: map[keyDigest]time.Time{}, routes: map[sessionRoute]time.Time{}}
+		entry = &sessionEntry{
+			keys:   map[keyDigest]time.Time{},
+			routes: map[sessionRoute]time.Time{},
+			served: map[keyDigest]servedRecord{},
+		}
 		l.entries[session] = entry
 	}
 	entry.lastSeen = now
 	entry.keys[key] = now
 	trimOldest(entry.keys, sessionKeysMax)
+	for k := range entry.served {
+		if _, kept := entry.keys[k]; !kept {
+			delete(entry.served, k)
+		}
+	}
 	if route.provider != "" && route.model != "" {
 		entry.routes[route] = now
 		trimOldest(entry.routes, sessionRoutesMax)
 	}
+
+	// Only a successful request names the account that served it: a failed
+	// attempt on a cooling account is followed by the fallback that served.
+	authIndex := strings.TrimSpace(rec.AuthIndex)
+	if rec.Failed || authIndex == "" {
+		return
+	}
+	at := now
+	if t, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(rec.RequestedAt)); err == nil && !t.IsZero() {
+		at = t
+	}
+	// Records can arrive out of order; an older one never replaces a newer.
+	if prev, ok := entry.served[key]; ok && prev.at.After(at) {
+		return
+	}
+	entry.served[key] = servedRecord{authIndex: authIndex, provider: route.provider, model: route.model, at: at}
 }
 
 // makeRoom drops expired sessions, then the least recently used one, so a
@@ -179,4 +216,26 @@ func (l *sessionLedger) routesFor(sessionID string, key keyDigest) ([]sessionRou
 		routes = append(routes, r)
 	}
 	return routes, true
+}
+
+// lastServedFor returns the account that served the given client key's latest
+// successful request in a session, if that is known and within the TTL.
+// Another key's requests are never reported.
+func (l *sessionLedger) lastServedFor(sessionID string, key keyDigest) (servedRecord, bool) {
+	session := bareSessionID(sessionID)
+	if session == "" {
+		return servedRecord{}, false
+	}
+	now := l.clock()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	entry, ok := l.entries[session]
+	if !ok || now.Sub(entry.lastSeen) > sessionLedgerTTL {
+		return servedRecord{}, false
+	}
+	served, ok := entry.served[key]
+	if !ok || now.Sub(served.at) > sessionLedgerTTL {
+		return servedRecord{}, false
+	}
+	return served, true
 }
