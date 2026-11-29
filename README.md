@@ -166,22 +166,6 @@ per request outside the shared cache, so any number of sessions still share one
 upstream quota fetch, and concurrent polls that miss the cache share one fetch
 too.
 
-Whenever the request carries `session`, v2 also reports where the calling key's
-latest successful request in that session actually went, which can differ from
-the binding after a fallback (the bound account cooled down and another one
-served):
-
-```json
-"session": { "status": "bound", "authIndex": "abc123",
-             "lastServed": { "authIndex": "def456", "provider": "codex",
-                             "at": "2026-11-30T12:00:00Z" } }
-```
-
-`lastServed` comes from the same usage events, kept per client key and session
-(4096 sessions, 24 hours, failed requests ignored); another key never sees it.
-With `session` but no `model` no affinity lookup is made and `session` carries
-only `lastServed`, without `status`.
-
 `usage` on v2 also tells which account new requests go to. Every account carries
 `priority` (0 when unset), `weight` (1 when unset) and `routing`, and the
 document carries the host's strategy:

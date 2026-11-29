@@ -16,13 +16,7 @@ type usageRecord struct {
 	Alias     string `json:"Alias"`
 	APIKey    string `json:"APIKey"`
 	SessionID string `json:"SessionID"`
-	// AuthIndex, RequestedAt and Failed tell the ledger which account served
-	// the session last. RequestedAt stays a string so a malformed time cannot
-	// abort decoding of the rest of the record.
-	AuthIndex   string `json:"AuthIndex"`
-	RequestedAt string `json:"RequestedAt"`
-	Failed      bool   `json:"Failed"`
-	Detail      struct {
+	Detail    struct {
 		InputTokens     int64 `json:"InputTokens"`
 		OutputTokens    int64 `json:"OutputTokens"`
 		ReasoningTokens int64 `json:"ReasoningTokens"`

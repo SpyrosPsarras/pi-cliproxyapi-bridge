@@ -527,9 +527,6 @@ func handleUsage(st *pluginState, client authenticatedClient, query url.Values, 
 		if sessionID != "" && model != "" {
 			extras.session = lookupSession(cfg, client, sessionID, model, query.Get("provider"))
 		}
-		if sessionID != "" {
-			extras.session = attachLastServed(extras.session, client, sessionID)
-		}
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)

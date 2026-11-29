@@ -67,14 +67,3 @@ For contract v2 every account SHALL carry `priority` (integer, 0 when unset), `w
 #### Scenario: Weighted tie
 - **WHEN** strategy is `weighted-round-robin` and two priority-100 accounts have weights 3 and 1
 - **THEN** their shares are 0.75 and 0.25
-
-### Requirement: Usage reports the account that last served the session
-The bridge SHALL remember, from host usage records, the `(authIndex, provider, model, time)` of the latest request per `(client key, session id)`, bounded to the most recent 4096 sessions and 24 hours. When the `usage` request carries `session`, contract v2 SHALL include `session.lastServed: {authIndex, provider, at}` if known for that key, in addition to the affinity lookup result.
-
-#### Scenario: Session served by a fallback account
-- **WHEN** a session's last request was served by account B because A was in cooldown
-- **THEN** that client's usage document has `session.lastServed.authIndex = B`
-
-#### Scenario: Another key asks
-- **WHEN** a different client key requests usage for the same session id
-- **THEN** no `lastServed` is returned
