@@ -147,6 +147,12 @@ func buildUsage(ctx context.Context, cfg pluginConfig) (usageDocument, error) {
 	// The strategy read never fails the document: unknown is round-robin.
 	routing := routingSnapshot{strategy: cfg.fetchRoutingStrategy(ctx), inputs: map[string]routingInput{}}
 
+	// Registrations scope the active tier to a requested model. Without them
+	// the tier is a provider-level estimate.
+	if models, err := authModelsFetcher(); err == nil {
+		routing.models = models
+	}
+
 	unsupported := map[string]bool{}
 	for _, file := range files {
 		routing.inputs[file.AuthIndex] = routingInputFor(file)

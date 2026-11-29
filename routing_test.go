@@ -42,7 +42,7 @@ func TestRoutingHigherPriorityWins(t *testing.T) {
 			"B": {provider: "codex", priority: 50, weight: 1},
 			// C sets no priority: 0, like the host.
 		})
-	attachRouting(doc, snap, time.Now())
+	attachRouting(doc, snap, time.Now(), "")
 
 	if got := routingOf(t, doc, "A"); !got.Active || got.Share != 1 {
 		t.Fatalf("A = %+v", got)
@@ -83,7 +83,7 @@ func TestRoutingTopAccountUnavailable(t *testing.T) {
 			}
 			doc, snap := routingDoc(routingRoundRobin, []usageAccount{codexAccount("A"), codexAccount("B")}, in)
 			mutate(doc, in)
-			attachRouting(doc, snap, now)
+			attachRouting(doc, snap, now, "")
 			if got := routingOf(t, doc, "A"); got.Active || got.Share != 0 {
 				t.Fatalf("A = %+v", got)
 			}
@@ -99,7 +99,7 @@ func TestRoutingTopAccountUnavailable(t *testing.T) {
 		"B": {provider: "codex", priority: 50, weight: 1},
 	}
 	doc, snap := routingDoc(routingRoundRobin, []usageAccount{codexAccount("A"), codexAccount("B")}, in)
-	attachRouting(doc, snap, now)
+	attachRouting(doc, snap, now, "")
 	if got := routingOf(t, doc, "A"); !got.Active || got.Share != 1 {
 		t.Fatalf("A after cooldown = %+v", got)
 	}
@@ -114,7 +114,7 @@ func TestRoutingWeightedTie(t *testing.T) {
 			// A non-positive weight excludes the credential under this strategy.
 			"Z": {provider: "codex", priority: 100, weight: 0},
 		})
-	attachRouting(doc, snap, time.Now())
+	attachRouting(doc, snap, time.Now(), "")
 	if got := routingOf(t, doc, "A"); !got.Active || got.Share != 0.75 {
 		t.Fatalf("A = %+v", got)
 	}
@@ -134,7 +134,7 @@ func TestRoutingRoundRobinSplitsEvenly(t *testing.T) {
 			"B": {provider: "codex", weight: 1},
 			"C": {provider: "codex", weight: 0},
 		})
-	attachRouting(doc, snap, time.Now())
+	attachRouting(doc, snap, time.Now(), "")
 	for _, id := range []string{"A", "B", "C"} {
 		if got := routingOf(t, doc, id); !got.Active || got.Share != 0.3333 {
 			t.Fatalf("%s = %+v", id, got)
@@ -149,7 +149,7 @@ func TestRoutingFillFirstTakesTheFirstByID(t *testing.T) {
 			"A": {id: "zeta.json", provider: "codex", priority: 100, weight: 1},
 			"B": {id: "alpha.json", provider: "codex", priority: 100, weight: 1},
 		})
-	attachRouting(doc, snap, time.Now())
+	attachRouting(doc, snap, time.Now(), "")
 	if got := routingOf(t, doc, "B"); !got.Active || got.Share != 1 {
 		t.Fatalf("B = %+v", got)
 	}
@@ -166,7 +166,7 @@ func TestRoutingTiersArePerProvider(t *testing.T) {
 			"A":  {provider: "codex", priority: 100, weight: 1},
 			"C1": {provider: "claude", weight: 1},
 		})
-	attachRouting(doc, snap, time.Now())
+	attachRouting(doc, snap, time.Now(), "")
 	if got := routingOf(t, doc, "C1"); !got.Active || got.Share != 1 {
 		t.Fatalf("claude account = %+v", got)
 	}

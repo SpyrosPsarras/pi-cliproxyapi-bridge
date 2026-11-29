@@ -189,14 +189,31 @@ document carries the host's strategy:
     "routing": { "active": false, "share": 0 } } ]
 ```
 
-Like the host's selector, per provider only the available accounts (not
-disabled, not unavailable, not cooling down) with the highest priority are
-`active`. `share` is the expected fraction of new requests: `1/n` under
+Like the host's selector, per provider only the available accounts with the
+highest priority are `active`. Disabled accounts never are. An unavailable
+account with a cooldown deadline (`next_retry_after`) is excluded until that
+deadline and counts again as soon as it passes, even from the cached document;
+an unavailable account without a deadline (sign-in required, persistent error)
+stays excluded until a refresh says otherwise.
+
+When the request carries `model=` (an alias is resolved to its routed model,
+and a thinking suffix such as `(high)` is ignored, like the host), the tier is
+computed for that model: within a provider that has a credential registering
+it, only credentials registering it are candidates, so a high-priority account
+for another model no longer hides the tier that actually serves this one.
+Registrations come from the host's `host.auth.models` on the same refresh as
+the rest of the document. Without `model`, for providers that do not serve the
+model, or when the registrations could not be read, the view is a
+provider-level estimate, not a promise of which account serves. Two host
+inputs are not visible to plugins in v8.1.8 and are not modelled: per-model
+cooldowns of a credential whose other models are still schedulable, and
+transport preference (for example websockets). The view is telemetry; it
+never changes the host's selection. `share` is the expected fraction of new requests: `1/n` under
 `round-robin`, `weight / sum(weights)` under `weighted-round-robin` (a weight of 0
 or less excludes the account there), and `1` for the first account by
 credential id under `fill-first`. Priority, weight, credential id and the
-cooldown deadline (`next_retry_after`) are read from the management
-`auth-files` list on every upstream refresh; the strategy from the management
+cooldown deadline are read from the management `auth-files` list on every
+upstream refresh, and are cached with the document they were read with; the strategy from the management
 `GET /routing/strategy` on the same refresh, reading as `round-robin` when it
 cannot be read. Session affinity still keeps a bound session on its account;
 `session` reports that.

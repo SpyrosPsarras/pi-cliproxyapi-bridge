@@ -524,6 +524,10 @@ func handleUsage(st *pluginState, client authenticatedClient, query url.Values, 
 	// clients with different sessions still share one upstream fetch.
 	if contract >= contractLatest {
 		sessionID, model := strings.TrimSpace(query.Get("session")), strings.TrimSpace(query.Get("model"))
+		extras.model = model
+		if target, ok := resolveFamilyAlias(cfg, model); ok {
+			extras.model = target.id
+		}
 		if sessionID != "" && model != "" {
 			extras.session = lookupSession(cfg, client, sessionID, model, query.Get("provider"))
 		}
@@ -565,6 +569,9 @@ type usageExtras struct {
 	session *sessionBinding
 	// routing is the routing inputs of the refresh that produced the body.
 	routing routingSnapshot
+	// model is the routed model the request asked about, alias resolved;
+	// empty for a provider-level routing estimate.
+	model string
 }
 
 // shapeForContract renders the cached upstream document for one contract
@@ -589,7 +596,7 @@ func shapeForContract(encoded []byte, contract int, client authenticatedClient, 
 	if extras.paceMinSpan > 0 {
 		attachPace(&doc, paceStore, extras.paceMinSpan)
 	}
-	attachRouting(&doc, extras.routing, time.Now())
+	attachRouting(&doc, extras.routing, time.Now(), extras.model)
 	doc.Session = extras.session
 
 	patched, err := json.Marshal(doc)

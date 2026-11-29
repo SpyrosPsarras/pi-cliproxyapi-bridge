@@ -1,9 +1,14 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
 // The routing view tells a client which account new requests go to, so it
@@ -65,6 +70,31 @@ type routingInput struct {
 type routingSnapshot struct {
 	strategy string
 	inputs   map[string]routingInput
+	// models is every credential's registered model ids by auth index, from
+	// host.auth.models in the same refresh; nil when that read failed.
+	models map[string][]string
+}
+
+// authModelsFetcher reads the models each credential registers; tests
+// replace it.
+var authModelsFetcher = fetchAuthModels
+
+func fetchAuthModels() (map[string][]string, error) {
+	raw, err := callHost(pluginabi.MethodHostAuthModels, pluginapi.HostAuthModelsRequest{})
+	if err != nil {
+		return nil, err
+	}
+	var resp pluginapi.HostAuthModelsResponse
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, fmt.Errorf("decode host.auth.models: %w", err)
+	}
+	out := map[string][]string{}
+	for _, cred := range resp.Credentials {
+		if index := strings.TrimSpace(cred.AuthIndex); index != "" {
+			out[index] = append(out[index], cred.Models...)
+		}
+	}
+	return out, nil
 }
 
 // routingInputFor reads the routing fields of one auth file. Priority is 0
@@ -89,7 +119,7 @@ func routingInputFor(file authFile) routingInput {
 
 // attachRouting sets priority, weight and routing on every account and the
 // strategy on the document. Only contract v2 calls this.
-func attachRouting(doc *usageDocument, snap routingSnapshot, now time.Time) {
+func attachRouting(doc *usageDocument, snap routingSnapshot, now time.Time, model string) {
 	strategy := snap.strategy
 	if strategy == "" {
 		strategy = routingRoundRobin
@@ -100,6 +130,24 @@ func attachRouting(doc *usageDocument, snap routingSnapshot, now time.Time) {
 		index int
 		in    routingInput
 	}
+
+	// For a named model the host only selects credentials registering it.
+	// A provider none of whose credentials registers it keeps the
+	// provider-level estimate; so does every provider when no model was
+	// named or the registrations are unknown.
+	key := routeModelKey(model)
+	scoped := key != "" && snap.models != nil
+	serving := map[string]bool{}
+	if scoped {
+		for i := range doc.Accounts {
+			in := snap.inputs[doc.Accounts[i].AuthIndex]
+			provider := firstNonEmpty(in.provider, doc.Accounts[i].Provider)
+			if registersModel(snap.models[doc.Accounts[i].AuthIndex], provider, key) {
+				serving[provider] = true
+			}
+		}
+	}
+
 	byProvider := map[string][]member{}
 	var order []string
 	for i := range doc.Accounts {
@@ -117,6 +165,9 @@ func attachRouting(doc *usageDocument, snap routingSnapshot, now time.Time) {
 		account.Routing = &accountRouting{}
 
 		if !routingAvailable(account, in, strategy, now) {
+			continue
+		}
+		if serving[in.provider] && !registersModel(snap.models[account.AuthIndex], in.provider, key) {
 			continue
 		}
 		if _, seen := byProvider[in.provider]; !seen {
@@ -170,19 +221,26 @@ func attachRouting(doc *usageDocument, snap routingSnapshot, now time.Time) {
 }
 
 // routingAvailable reports whether the host could pick the account for a new
-// request: enabled, not unavailable, not cooling down and, under
-// weighted-round-robin, with a positive weight.
+// request at now: enabled, not blocked and, under weighted-round-robin, with
+// a positive weight.
+//
+// Blocking follows the host's availabilityBlock (selector.go in v8.1.8). The
+// management list reports an active cooldown as unavailable together with
+// its deadline, so an unavailable account is blocked until that deadline and
+// selectable again after it, even from a snapshot read before it passed. An
+// unavailable account without a deadline (sign-in required, persistent
+// error) stays blocked until a refresh says otherwise.
 func routingAvailable(account *usageAccount, in routingInput, strategy string, now time.Time) bool {
-	if account.Disabled || account.Unavailable || account.Status == "disabled" {
-		return false
-	}
-	if in.nextRetryAfter.After(now) {
+	if account.Disabled || account.Status == "disabled" {
 		return false
 	}
 	if strategy == routingWeightedRoundRobin && in.weight <= 0 {
 		return false
 	}
-	return true
+	if account.Unavailable && in.nextRetryAfter.IsZero() {
+		return false
+	}
+	return !in.nextRetryAfter.After(now)
 }
 
 // routingOrderKey is the host's fill-first order: the credential id, or the
@@ -192,4 +250,32 @@ func routingOrderKey(doc *usageDocument, index int, in routingInput) string {
 		return in.id
 	}
 	return doc.Accounts[index].AuthIndex
+}
+
+// routeModelKey is the host's canonical model key (canonicalModelKey in
+// v8.1.8): the requested name without a trailing thinking suffix such as
+// "(high)".
+func routeModelKey(model string) string {
+	model = strings.TrimSpace(model)
+	if strings.HasSuffix(model, ")") {
+		if open := strings.LastIndex(model, "("); open > 0 {
+			if name := strings.TrimSpace(model[:open]); name != "" {
+				return name
+			}
+		}
+	}
+	return model
+}
+
+// registersModel reports whether a credential's registered ids include key,
+// compared case-insensitively like the host's registry, with or without the
+// "<provider>/" prefix.
+func registersModel(ids []string, provider, key string) bool {
+	for _, id := range ids {
+		m := registeredModel{provider: provider, id: strings.TrimSpace(id)}
+		if strings.EqualFold(m.id, key) || strings.EqualFold(m.matchKey(), key) {
+			return true
+		}
+	}
+	return false
 }
