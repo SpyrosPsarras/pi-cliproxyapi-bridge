@@ -16,7 +16,7 @@ type usageRecord struct {
 	Alias     string `json:"Alias"`
 	APIKey    string `json:"APIKey"`
 	SessionID string `json:"SessionID"`
-	Detail   struct {
+	Detail    struct {
 		InputTokens     int64 `json:"InputTokens"`
 		OutputTokens    int64 `json:"OutputTokens"`
 		ReasoningTokens int64 `json:"ReasoningTokens"`
