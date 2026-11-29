@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -251,21 +252,58 @@ type rpcModelRouteRequest struct {
 	HostCallbackID string `json:"host_callback_id,omitempty"`
 }
 
-// handleModelRoute never fails a request: anything it cannot decide is left
-// to the host's normal routing.
-func handleModelRoute(raw []byte) ([]byte, error) {
-	var req rpcModelRouteRequest
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &req); err != nil {
-			return okEnvelope(pluginapi.ModelRouteResponse{Handled: false})
+// unhandledRoute is the precomputed "not mine" answer, so a pass-through
+// request costs no encoding either.
+var unhandledRoute = func() []byte {
+	raw, _ := okEnvelope(pluginapi.ModelRouteResponse{Handled: false})
+	return raw
+}()
+
+// routeRequestedModel reads RequestedModel from a model.route envelope and
+// stops there. Every inference request passes through the router, so the
+// body, headers and metadata are never decoded: the host encodes
+// RequestedModel ahead of them, and the keys before it are small. Keys are
+// matched case-insensitively, as encoding/json does.
+func routeRequestedModel(raw []byte) (string, bool) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return "", false
+	}
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return "", false
+		}
+		key, _ := keyTok.(string)
+		if strings.EqualFold(key, "RequestedModel") {
+			var model string
+			if err := dec.Decode(&model); err != nil {
+				return "", false
+			}
+			return model, true
+		}
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil {
+			return "", false
 		}
 	}
-	cfg, cfgErr := currentConfig()
-	if cfgErr != nil {
-		return okEnvelope(pluginapi.ModelRouteResponse{Handled: false})
+	return "", false
+}
+
+// handleModelRoute never fails a request: anything it cannot decide is left
+// to the host's normal routing. A name that is not a configured alias costs
+// one atomic load and one map lookup: no lock and no host call.
+func handleModelRoute(raw []byte) ([]byte, error) {
+	st := currentState()
+	if st.err != nil {
+		return unhandledRoute, nil
 	}
-	if resp, ok := routeAlias(cfg, req.RequestedModel); ok {
+	requested, ok := routeRequestedModel(raw)
+	if !ok {
+		return unhandledRoute, nil
+	}
+	if resp, ok := routeAlias(st.cfg, requested); ok {
 		return okEnvelope(resp)
 	}
-	return okEnvelope(pluginapi.ModelRouteResponse{Handled: false})
+	return unhandledRoute, nil
 }

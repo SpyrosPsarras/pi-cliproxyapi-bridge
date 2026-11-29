@@ -188,25 +188,41 @@ func cliproxy_plugin_init(host *C.cliproxy_host_api, plugin *C.cliproxy_plugin_a
 }
 
 //export cliproxyPluginCall
-func cliproxyPluginCall(method *C.char, request *C.uint8_t, requestLen C.size_t, response *C.cliproxy_buffer) C.int {
+func cliproxyPluginCall(method *C.char, request *C.uint8_t, requestLen C.size_t, response *C.cliproxy_buffer) (rc C.int) {
 	if response != nil {
 		response.ptr = nil
 		response.len = 0
 	}
+	// pluginCall recovers handler panics; this catches the cgo shim itself.
+	defer func() {
+		if r := recover(); r != nil {
+			writeResponse(response, errorEnvelope("plugin_panic", fmt.Sprintf("recovered from panic: %v", r)))
+			rc = 1
+		}
+	}()
 	if method == nil {
 		writeResponse(response, errorEnvelope("invalid_method", "method is required"))
 		return 1
 	}
-	var requestBytes []byte
-	if request != nil && requestLen > 0 {
-		requestBytes = C.GoBytes(unsafe.Pointer(request), C.int(requestLen))
-	}
-	raw, err := handleMethod(C.GoString(method), requestBytes)
-	if err != nil {
-		writeResponse(response, errorEnvelope("plugin_error", err.Error()))
+	name := C.GoString(method)
+	raw, failed := pluginCall(name, uint64(requestLen), func(n int) []byte {
+		if request == nil {
+			return nil
+		}
+		if name == pluginabi.MethodModelRoute {
+			// Every inference request is routed through here. The router
+			// reads one string from the envelope and copies it, so it gets a
+			// view of the host buffer, valid for this call, instead of a copy
+			// of the whole request body.
+			return unsafe.Slice((*byte)(unsafe.Pointer(request)), n)
+		}
+		// n is bounded by envelopeLimit, which fits a C.int.
+		return C.GoBytes(unsafe.Pointer(request), C.int(n))
+	})
+	writeResponse(response, raw)
+	if failed {
 		return 1
 	}
-	writeResponse(response, raw)
 	return 0
 }
 
@@ -698,12 +714,17 @@ func callHost(method string, payload any) (json.RawMessage, error) {
 		requestPtr = (*C.uint8_t)(cPayload)
 	}
 	code := C.call_host_api(cMethod, requestPtr, C.size_t(len(rawPayload)), &response)
+	if response.ptr != nil {
+		// Released on every path, including a rejected length.
+		defer C.free_host_buffer(response.ptr, response.len)
+	}
 	var rawResponse []byte
 	if response.ptr != nil && response.len > 0 {
-		rawResponse = C.GoBytes(response.ptr, C.int(response.len))
-	}
-	if response.ptr != nil {
-		C.free_host_buffer(response.ptr, response.len)
+		n, err := hostResponseLen(uint64(response.len))
+		if err != nil {
+			return nil, fmt.Errorf("host callback %s: %w", method, err)
+		}
+		rawResponse = C.GoBytes(response.ptr, C.int(n))
 	}
 	if len(rawResponse) == 0 {
 		return nil, fmt.Errorf("host callback %s returned no response, code=%d", method, int(code))
