@@ -37,6 +37,7 @@ func TestConcurrentUsageMissesShareOneBuild(t *testing.T) {
 
 	clients := []struct{ key, session string }{{"key-a", "alpha"}, {"key-b", "beta"}}
 	bodies := make([][]byte, len(clients))
+	var bodiesMu sync.Mutex
 	var wg sync.WaitGroup
 	for i, c := range clients {
 		wg.Add(1)
@@ -54,7 +55,9 @@ func TestConcurrentUsageMissesShareOneBuild(t *testing.T) {
 				t.Errorf("bad envelope %s", raw)
 				return
 			}
+			bodiesMu.Lock()
 			bodies[i] = resp.Body
+			bodiesMu.Unlock()
 		}(i, c.key, c.session)
 	}
 	<-entered
