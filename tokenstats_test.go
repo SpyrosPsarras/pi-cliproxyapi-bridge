@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -117,4 +118,16 @@ func usageRecordJSON(t *testing.T, raw string) usageRecord {
 		t.Fatal(err)
 	}
 	return rec
+}
+
+// Distinct provider/model pairs are bounded for the process lifetime.
+func TestTokenStatsCardinalityIsBounded(t *testing.T) {
+	resetTokenStats()
+	t.Cleanup(resetTokenStats)
+	for i := 0; i < tokenStatsMax+100; i++ {
+		recordTokenUsage(usageRecord{Provider: "claude", Model: "m-" + strconv.Itoa(i)})
+	}
+	if got := len(tokenModelSnapshot()); got != tokenStatsMax {
+		t.Fatalf("tracked %d models, want the cap %d", got, tokenStatsMax)
+	}
 }
