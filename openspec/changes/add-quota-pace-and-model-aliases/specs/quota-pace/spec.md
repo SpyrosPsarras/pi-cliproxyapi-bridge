@@ -70,7 +70,7 @@ When the `usage` request carries `session=<id>` and `model=<model>` query parame
 - **THEN** upstream quota is fetched once and only the `session` field differs between the two responses
 
 ### Requirement: Usage reports routing priority, weight and the active routing tier
-For contract v2 every account SHALL carry `priority` (integer, 0 when unset), `weight` (integer, 1 when unset) and `routing: {active, share}`. Per provider, the active tier SHALL be the available accounts (not disabled, not unavailable, not in cooldown) with the highest priority; `active` SHALL be true exactly for them, and `share` SHALL be each active account's expected fraction of new requests: `weight / sum(weights)` under `weighted-round-robin`, `1/n` under `round-robin`, and 1 for the first account under `fill-first`. The document SHALL carry `routing: {strategy}` read from the host configuration (default `round-robin`).
+For contract v2 every account SHALL carry `priority` (integer, 0 when unset), `weight` (integer, 1 when unset) and `routing: {active, share}`. Per provider, the active tier SHALL be the available accounts (not disabled, not unavailable, not in cooldown) with the highest priority; `active` SHALL be true exactly for them, and `share` SHALL be each active account's expected fraction of new requests: `weight / sum(weights)` under `weighted-round-robin`, `1/n` under `round-robin`, and 1 for the first account under `fill-first`. The document SHALL carry `routing: {strategy}` read from the host configuration (default `round-robin`). Priorities, weights, cooldowns and the strategy SHALL come from the same refresh as the cached quota document they are attached to; a refresh under an older configuration SHALL NOT change what a newer configuration serves.
 
 #### Scenario: Higher priority wins
 - **WHEN** codex accounts A (priority 100) and B (priority 50) are both available
@@ -79,6 +79,10 @@ For contract v2 every account SHALL carry `priority` (integer, 0 when unset), `w
 #### Scenario: Top account unavailable
 - **WHEN** account A (priority 100) is in cooldown and B (priority 50) is available
 - **THEN** B is the active tier with `share = 1`
+
+#### Scenario: Old configuration finishes last
+- **WHEN** a refresh started under the previous configuration completes after the current configuration's refresh with different priorities
+- **THEN** documents served under the current configuration keep the current refresh's priorities and active tier
 
 #### Scenario: Weighted tie
 - **WHEN** strategy is `weighted-round-robin` and two priority-100 accounts have weights 3 and 1

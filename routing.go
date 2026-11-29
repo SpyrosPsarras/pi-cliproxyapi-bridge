@@ -3,7 +3,6 @@ package main
 import (
 	"sort"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -61,31 +60,11 @@ type routingInput struct {
 	nextRetryAfter time.Time
 }
 
-// routingSnapshot is one refresh's view of every credential.
+// routingSnapshot is one refresh's view of every credential. It is cached
+// with that refresh's document and never modified after the build.
 type routingSnapshot struct {
 	strategy string
 	inputs   map[string]routingInput
-}
-
-// routingStore keeps the snapshot of the latest successful refresh. The
-// cached usage document is replaced by the same refresh, so the two agree.
-type routingStore struct {
-	mu   sync.Mutex
-	snap routingSnapshot
-}
-
-var routingState = &routingStore{snap: routingSnapshot{strategy: routingRoundRobin}}
-
-func (s *routingStore) set(snap routingSnapshot) {
-	s.mu.Lock()
-	s.snap = snap
-	s.mu.Unlock()
-}
-
-func (s *routingStore) get() routingSnapshot {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.snap
 }
 
 // routingInputFor reads the routing fields of one auth file. Priority is 0

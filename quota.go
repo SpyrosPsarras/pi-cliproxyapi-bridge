@@ -33,6 +33,10 @@ type usageDocument struct {
 	// Routing is the host's routing strategy. Attached at serve time for
 	// contract v2 only.
 	Routing *documentRouting `json:"routing,omitempty"`
+
+	// routing is the routing inputs read by the same refresh as the
+	// accounts. Never serialized: it travels next to the cached bytes.
+	routing routingSnapshot
 }
 
 type clientIdentity struct {
@@ -195,7 +199,7 @@ func buildUsage(ctx context.Context, cfg pluginConfig) (usageDocument, error) {
 	}
 	sort.Strings(doc.Unsupported)
 	paceStore.prune(time.Now(), cfg.paceLookback())
-	routingState.set(routing)
+	doc.routing = routing
 	return doc, nil
 }
 

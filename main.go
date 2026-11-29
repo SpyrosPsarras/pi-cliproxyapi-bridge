@@ -534,16 +534,20 @@ func handleUsage(st *pluginState, client authenticatedClient, query url.Values, 
 
 	// Concurrent misses share one build; each caller then attaches its own
 	// client, session and pace below.
-	encoded, storedAt, err := usageCache.getOrBuild(ctx, cacheKey, ttl, func() ([]byte, error) {
+	// The routing inputs are cached with the bytes of the refresh that read
+	// them, so a reader never pairs a body with another refresh's routing.
+	encoded, meta, storedAt, err := usageCache.getOrBuildWithMeta(ctx, cacheKey, ttl, func() ([]byte, any, error) {
 		doc, err := usageBuilder(ctx, cfg)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		return json.Marshal(doc)
+		encoded, err := json.Marshal(doc)
+		return encoded, doc.routing, err
 	})
 	if err != nil {
 		return okEnvelope(jsonResponse(http.StatusBadGateway, map[string]string{"error": "upstream usage is unavailable"}))
 	}
+	extras.routing, _ = meta.(routingSnapshot)
 	return okEnvelope(rawJSONResponse(http.StatusOK,
 		shapeForContract(encoded, contract, client, storedAt, ttl, extras), contract))
 }
@@ -559,6 +563,8 @@ type usageExtras struct {
 	paceMinSpan time.Duration
 	// session is the requesting session's binding, nil when not asked for.
 	session *sessionBinding
+	// routing is the routing inputs of the refresh that produced the body.
+	routing routingSnapshot
 }
 
 // shapeForContract renders the cached upstream document for one contract
@@ -583,7 +589,7 @@ func shapeForContract(encoded []byte, contract int, client authenticatedClient, 
 	if extras.paceMinSpan > 0 {
 		attachPace(&doc, paceStore, extras.paceMinSpan)
 	}
-	attachRouting(&doc, routingState.get(), time.Now())
+	attachRouting(&doc, extras.routing, time.Now())
 	doc.Session = extras.session
 
 	patched, err := json.Marshal(doc)

@@ -11,13 +11,6 @@ import (
 	"time"
 )
 
-func resetRoutingState(t *testing.T) {
-	t.Helper()
-	saved := routingState
-	routingState = &routingStore{snap: routingSnapshot{strategy: routingRoundRobin}}
-	t.Cleanup(func() { routingState = saved })
-}
-
 // routingDoc builds a document of accounts and the snapshot describing them.
 func routingDoc(strategy string, accounts []usageAccount, inputs map[string]routingInput) (*usageDocument, routingSnapshot) {
 	return &usageDocument{Accounts: accounts}, routingSnapshot{strategy: strategy, inputs: inputs}
@@ -243,7 +236,6 @@ func routingServer(t *testing.T, strategyStatus int, strategy string) pluginConf
 
 func TestUsageV2PublishesRoutingAndV1IsUnchanged(t *testing.T) {
 	resetPaceStore(t)
-	resetRoutingState(t)
 	cfg := routingServer(t, http.StatusOK, "wrr")
 
 	var doc usageDocument
@@ -273,20 +265,20 @@ func TestUsageV2PublishesRoutingAndV1IsUnchanged(t *testing.T) {
 			t.Fatalf("v1 carries %s: %s", field, v1)
 		}
 	}
-	routingState.set(routingSnapshot{strategy: routingFillFirst})
-	if again := serveUsage(t, cfg, url.Values{}, contractV1); !bytes.Equal(v1, again) {
-		t.Fatalf("v1 changed with the routing snapshot:\n%s\n%s", v1, again)
+	cached, _, ok := currentState().cache.get("usage")
+	if !ok || !bytes.Equal(v1, cached) {
+		t.Fatalf("v1 is not the cached document:\n%s\n%s", v1, cached)
 	}
 }
 
 func TestRoutingStrategyFailureDefaultsToRoundRobin(t *testing.T) {
 	resetPaceStore(t)
-	resetRoutingState(t)
 	cfg := routingServer(t, http.StatusInternalServerError, "fill-first")
-	if _, err := buildUsage(context.Background(), cfg); err != nil {
+	doc, err := buildUsage(context.Background(), cfg)
+	if err != nil {
 		t.Fatalf("buildUsage: %v", err)
 	}
-	if got := routingState.get().strategy; got != routingRoundRobin {
+	if got := doc.routing.strategy; got != routingRoundRobin {
 		t.Fatalf("strategy = %q, want round-robin", got)
 	}
 }

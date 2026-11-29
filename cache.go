@@ -20,12 +20,16 @@ type ttlCache struct {
 type cacheFlight struct {
 	done     chan struct{}
 	value    []byte
+	meta     any
 	storedAt time.Time
 	err      error
 }
 
 type cacheEntry struct {
-	value     []byte
+	value []byte
+	// meta is what the same build produced besides value; it is published
+	// and replaced together with it.
+	meta      any
 	storedAt  time.Time
 	expiresAt time.Time
 }
@@ -52,25 +56,37 @@ func (c *ttlCache) get(key string) ([]byte, time.Time, bool) {
 // all receive the error. A waiter whose ctx ends stops waiting, the build
 // carries on for the others.
 func (c *ttlCache) getOrBuild(ctx context.Context, key string, ttl time.Duration, build func() ([]byte, error)) ([]byte, time.Time, error) {
+	value, _, storedAt, err := c.getOrBuildWithMeta(ctx, key, ttl, func() ([]byte, any, error) {
+		value, err := build()
+		return value, nil, err
+	})
+	return value, storedAt, err
+}
+
+// getOrBuildWithMeta is getOrBuild for a build that also produces data the
+// readers need alongside the bytes, such as the routing inputs of a quota
+// document. Value and meta come from one build and are never mixed across
+// builds.
+func (c *ttlCache) getOrBuildWithMeta(ctx context.Context, key string, ttl time.Duration, build func() ([]byte, any, error)) ([]byte, any, time.Time, error) {
 	c.mu.Lock()
 	if entry, ok := c.entries[key]; ok && !time.Now().After(entry.expiresAt) {
 		c.mu.Unlock()
-		return entry.value, entry.storedAt, nil
+		return entry.value, entry.meta, entry.storedAt, nil
 	}
 	if f, ok := c.inflight[key]; ok {
 		c.mu.Unlock()
 		select {
 		case <-f.done:
-			return f.value, f.storedAt, f.err
+			return f.value, f.meta, f.storedAt, f.err
 		case <-ctx.Done():
-			return nil, time.Time{}, ctx.Err()
+			return nil, nil, time.Time{}, ctx.Err()
 		}
 	}
 	f := &cacheFlight{done: make(chan struct{})}
 	c.inflight[key] = f
 	c.mu.Unlock()
 
-	value, err := func() (value []byte, err error) {
+	value, meta, err := func() (value []byte, meta any, err error) {
 		// A panicking build must still release its waiters.
 		defer func() {
 			if r := recover(); r != nil {
@@ -83,14 +99,14 @@ func (c *ttlCache) getOrBuild(ctx context.Context, key string, ttl time.Duration
 	now := time.Now()
 	c.mu.Lock()
 	if err == nil {
-		c.entries[key] = cacheEntry{value: value, storedAt: now, expiresAt: now.Add(ttl)}
-		f.value, f.storedAt = value, now
+		c.entries[key] = cacheEntry{value: value, meta: meta, storedAt: now, expiresAt: now.Add(ttl)}
+		f.value, f.meta, f.storedAt = value, meta, now
 	}
 	f.err = err
 	delete(c.inflight, key)
 	c.mu.Unlock()
 	close(f.done)
-	return f.value, f.storedAt, f.err
+	return f.value, f.meta, f.storedAt, f.err
 }
 
 func (c *ttlCache) put(key string, value []byte, ttl time.Duration) time.Time {
