@@ -1,0 +1,42 @@
+## ADDED Requirements
+
+### Requirement: Quota history is sampled per account window
+The bridge SHALL record a `(time, remainingFraction, resetTime)` sample for every quota group of every supported account each time it fetches quota from upstream, keyed by `(authIndex, group id)`, and SHALL keep samples no older than the configured lookback (default 60 minutes) in memory.
+
+#### Scenario: Samples accumulate across refreshes
+- **WHEN** the bridge refreshes quota three times, 2 minutes apart, for an account with a `five-hour` group
+- **THEN** that group has three samples in its history
+
+#### Scenario: Window reset clears history
+- **WHEN** a new sample's `resetTime` differs from the previous sample's by more than 60 seconds, or its remaining fraction is higher than the previous sample's by more than 0.02
+- **THEN** the history for that group is cleared and starts from the new sample
+
+### Requirement: Pace is published for windows with enough history
+For contract v2 the bridge SHALL add a `pace` object to every quota group whose history spans at least 15 minutes, holds at least 3 samples, and has a known reset time. The object SHALL contain `multiplier` (burn rate divided by `remaining / timeToReset`), `burnPerHour` (fraction of the window spent per hour), `exhaustAt` (RFC 3339 projection, omitted when the burn rate is not positive) and `sampleMinutes`. Burn rate SHALL be the least-squares slope of remaining fraction over time.
+
+#### Scenario: Burning twice the sustainable rate
+- **WHEN** a group has 0.40 remaining, resets in 4 hours, and its history shows 0.20 spent per hour
+- **THEN** `pace.multiplier` is 2.0, `pace.burnPerHour` is 0.20 and `pace.exhaustAt` is 2 hours from now
+
+#### Scenario: No consumption
+- **WHEN** the remaining fraction did not change over the history
+- **THEN** `pace.multiplier` is 0 and `pace.exhaustAt` is absent
+
+#### Scenario: Too little history
+- **WHEN** a group has samples spanning only 10 minutes
+- **THEN** the group carries no `pace` field
+
+#### Scenario: Contract v1 is unchanged
+- **WHEN** a client requests the usage document with contract v1
+- **THEN** the response contains no `pace` fields and is byte-identical to the response without this feature
+
+### Requirement: Usage reports the session-bound account
+When the `usage` request carries `session=<id>` and `model=<model>` query parameters, the bridge SHALL ask the host affinity lookup for that session and SHALL add `session: {status, authIndex}` to the contract v2 document, where `status` is the host's outcome (`bound`, `unbound`, `ambiguous`, `unsupported`).
+
+#### Scenario: Session bound to an account
+- **WHEN** a client requests usage with a session id that the host has bound to auth index `abc`
+- **THEN** the document contains `session.status = "bound"` and `session.authIndex = "abc"`
+
+#### Scenario: Shared cache stays shared
+- **WHEN** two clients with different session ids request usage within the cache TTL
+- **THEN** upstream quota is fetched once and only the `session` field differs between the two responses
