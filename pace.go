@@ -20,6 +20,13 @@ const (
 	// window counts as reset. Providers round to whole percents, which never
 	// raises the value this much within one window.
 	paceResetRise = 0.02
+	// paceFractionTolerance absorbs binary floating-point error in provider
+	// fractions: 0.52-0.50 is slightly above 0.02 as a float64.
+	paceFractionTolerance = 1e-9
+	// paceMaxHorizon is the furthest exhaustion projection published. Beyond
+	// it the window effectively never runs out, and the arithmetic would
+	// approach time.Duration's range.
+	paceMaxHorizon = 10 * 365 * 24 * time.Hour
 	// paceMinSamples is the fewest samples a slope is computed from.
 	paceMinSamples = 3
 )
@@ -113,7 +120,7 @@ func windowReset(prev, next paceSample) bool {
 			return true
 		}
 	}
-	return next.remaining-prev.remaining > paceResetRise
+	return next.remaining-prev.remaining > paceResetRise+paceFractionTolerance
 }
 
 // prune forgets windows that have not been sampled within the lookback, so a
@@ -158,10 +165,13 @@ func computePace(samples []paceSample, minSpan time.Duration) *quotaPace {
 		return nil
 	}
 
+	// Fit on changes relative to the first reading: a flat series is then
+	// exactly zero everywhere, where an inexact mean of equal values would
+	// leave a tiny spurious slope.
 	var meanX, meanY float64
 	for _, s := range samples {
 		meanX += s.at.Sub(first.at).Hours()
-		meanY += s.remaining
+		meanY += s.remaining - first.remaining
 	}
 	n := float64(len(samples))
 	meanX /= n
@@ -169,29 +179,46 @@ func computePace(samples []paceSample, minSpan time.Duration) *quotaPace {
 	var sxy, sxx float64
 	for _, s := range samples {
 		dx := s.at.Sub(first.at).Hours() - meanX
-		sxy += dx * (s.remaining - meanY)
+		sxy += dx * (s.remaining - first.remaining - meanY)
 		sxx += dx * dx
 	}
 	if sxx == 0 {
 		return nil
 	}
 	burn := math.Max(0, -sxy/sxx)
+	published := roundTo(burn, 4)
 
 	p := &quotaPace{
-		BurnPerHour:   roundTo(burn, 4),
+		BurnPerHour:   published,
 		SampleMinutes: int(span.Minutes()),
 	}
 	remaining := last.remaining
-	if remaining <= 0 || burn <= 0 {
+	// A burn that rounds to zero is published as zero, so it must not
+	// project anything either.
+	if remaining <= 0 || published <= 0 {
 		return p
 	}
 	hoursToReset := last.resetAt.Sub(last.at).Hours()
 	p.Multiplier = roundTo(burn*hoursToReset/remaining, 2)
+	if exhaust, ok := projectExhaustion(last.at, remaining, burn); ok {
+		p.ExhaustAt = exhaust.UTC().Format(time.RFC3339)
+	}
+	return p
+}
+
+// projectExhaustion is when remaining runs out at burn per hour from at, or
+// false when that is not a finite time within paceMaxHorizon.
+func projectExhaustion(at time.Time, remaining, burn float64) (time.Time, bool) {
+	if !(burn > 0) || math.IsInf(burn, 0) || !(remaining > 0) {
+		return time.Time{}, false
+	}
+	hours := remaining / burn
+	if math.IsNaN(hours) || math.IsInf(hours, 0) || hours > paceMaxHorizon.Hours() {
+		return time.Time{}, false
+	}
 	// Round rather than truncate: the fitted slope carries float error, and
 	// RFC 3339 output drops sub-second precision anyway.
-	exhaust := last.at.Add(time.Duration(remaining / burn * float64(time.Hour)).Round(time.Second))
-	p.ExhaustAt = exhaust.UTC().Format(time.RFC3339)
-	return p
+	return at.Add(time.Duration(hours * float64(time.Hour)).Round(time.Second)), true
 }
 
 func parseResetTime(value string) time.Time {
