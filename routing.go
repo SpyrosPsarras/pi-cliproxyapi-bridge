@@ -142,7 +142,7 @@ func attachRouting(doc *usageDocument, snap routingSnapshot, now time.Time, mode
 		for i := range doc.Accounts {
 			in := snap.inputs[doc.Accounts[i].AuthIndex]
 			provider := firstNonEmpty(in.provider, doc.Accounts[i].Provider)
-			if registersModel(snap.models[doc.Accounts[i].AuthIndex], provider, key) {
+			if registersModel(snap.models[doc.Accounts[i].AuthIndex], key) {
 				serving[provider] = true
 			}
 		}
@@ -167,7 +167,7 @@ func attachRouting(doc *usageDocument, snap routingSnapshot, now time.Time, mode
 		if !routingAvailable(account, in, strategy, now) {
 			continue
 		}
-		if serving[in.provider] && !registersModel(snap.models[account.AuthIndex], in.provider, key) {
+		if serving[in.provider] && !registersModel(snap.models[account.AuthIndex], key) {
 			continue
 		}
 		if _, seen := byProvider[in.provider]; !seen {
@@ -267,13 +267,14 @@ func routeModelKey(model string) string {
 	return model
 }
 
-// registersModel reports whether a credential's registered ids include key,
-// compared case-insensitively like the host's registry, with or without the
-// "<provider>/" prefix.
-func registersModel(ids []string, provider, key string) bool {
+// registersModel reports whether a credential's registered ids include key.
+// Like the host's ClientSupportsModel the full id is compared
+// case-insensitively: "codex/M" is not a registration for "M", nor "M" for
+// "codex/M". The host's per-credential selection rewrites (OAuth model
+// aliases) are not visible to the plugin and are not applied.
+func registersModel(ids []string, key string) bool {
 	for _, id := range ids {
-		m := registeredModel{provider: provider, id: strings.TrimSpace(id)}
-		if strings.EqualFold(m.id, key) || strings.EqualFold(m.matchKey(), key) {
+		if strings.EqualFold(strings.TrimSpace(id), key) {
 			return true
 		}
 	}

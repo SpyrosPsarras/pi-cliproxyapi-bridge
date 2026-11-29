@@ -60,7 +60,7 @@ func TestRoutingTierIsScopedToTheRequestedModel(t *testing.T) {
 	models := map[string][]string{
 		"A": {"gpt-6.1-sol"},
 		"B": {"gpt-6.1-sol", "gpt-6.2-terra"},
-		"C": {"codex/gpt-6.2-terra"}, // registered with its provider prefix
+		"C": {"codex/gpt-6.2-terra"}, // a prefixed id only: not a bare gpt-6.2-terra
 		"X": {"grok-5"},
 	}
 	route := func(model string, models map[string][]string) *usageDocument {
@@ -71,7 +71,7 @@ func TestRoutingTierIsScopedToTheRequestedModel(t *testing.T) {
 	}
 
 	doc := route("gpt-6.2-terra(high)", models) // thinking suffix ignored, like the host
-	for id, want := range map[string]accountRouting{"A": {}, "B": {Active: true, Share: 0.5}, "C": {Active: true, Share: 0.5}, "X": {Active: true, Share: 1}} {
+	for id, want := range map[string]accountRouting{"A": {}, "B": {Active: true, Share: 1}, "C": {}, "X": {Active: true, Share: 1}} {
 		if got := routingOf(t, doc, id); got != want {
 			t.Fatalf("gpt-6.2-terra: %s = %+v, want %+v", id, got, want)
 		}
@@ -84,6 +84,34 @@ func TestRoutingTierIsScopedToTheRequestedModel(t *testing.T) {
 		if got := routingOf(t, doc, "A"); !got.Active || got.Share != 1 {
 			t.Fatalf("%s: A = %+v, want active", name, got)
 		}
+	}
+}
+
+// Review 3, finding 2: the host compares the full registered id with the
+// requested one (ClientSupportsModel), so a credential registered only as
+// "codex/M" does not serve a bare request for "M", and one registered only
+// as "M" does not serve "codex/M", whatever their priorities.
+func TestRoutingPrefixedRegistrationIsNotTheBareModel(t *testing.T) {
+	accounts := []usageAccount{codexAccount("HI"), codexAccount("LO")}
+	inputs := map[string]routingInput{
+		"HI": {provider: "codex", priority: 100, weight: 1},
+		"LO": {provider: "codex", priority: 10, weight: 1},
+	}
+	models := map[string][]string{
+		"HI": {"codex/gpt-6.2-terra"},
+		"LO": {"gpt-6.2-terra"},
+	}
+	route := func(model string) *usageDocument {
+		doc, snap := routingDoc(routingRoundRobin, append([]usageAccount(nil), accounts...), inputs)
+		snap.models = models
+		attachRouting(doc, snap, time.Now(), model)
+		return doc
+	}
+	if got := activeOf(t, *route("gpt-6.2-terra")); got != "LO" {
+		t.Fatalf("bare request active = %q, want LO", got)
+	}
+	if got := activeOf(t, *route("CODEX/gpt-6.2-terra")); got != "HI" {
+		t.Fatalf("prefixed request active = %q, want HI", got)
 	}
 }
 
