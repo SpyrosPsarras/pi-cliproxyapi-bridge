@@ -114,8 +114,9 @@ func TestRegisteredModelsFromHostResponse(t *testing.T) {
 		{Provider: "codex", Models: []string{"gpt-6.2-sol"}},
 		{Provider: "", Models: []string{"orphan"}},
 	}})
-	want := []registeredModel{{"claude", "claude-opus-5-5"}, {"codex", "gpt-6.2-sol"}}
-	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+	// Ids are kept exactly as registered; the prefixed one is a separate route.
+	want := []registeredModel{{"claude", "claude-opus-5-5"}, {"claude", "claude/claude-opus-5-5"}, {"codex", "gpt-6.2-sol"}}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
 		t.Fatalf("models = %+v, want %+v", got, want)
 	}
 }

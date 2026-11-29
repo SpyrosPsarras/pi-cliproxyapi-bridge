@@ -34,14 +34,21 @@ var defaultFamilyAliases = map[string]string{
 	"gpt-luna":  `^gpt-(\d+)(?:\.(\d+))?-luna$`,
 }
 
+// defaultProtectedModels are model names owned by the decision plugin. They
+// can never be configured as aliases: the host takes the first router that
+// claims a request, so a matching alias would steal decision traffic.
+var defaultProtectedModels = []string{"pplx-decider", "pplx-decider-flash", "lingdt-decision-fast"}
+
 type compiledAlias struct {
 	name    string
 	pattern *regexp.Regexp
 }
 
 // compileAliases merges the configured aliases over the built-in ones. An
-// empty pattern switches an alias off; an invalid pattern is an error.
-func compileAliases(configured map[string]string) (map[string]compiledAlias, error) {
+// empty pattern switches an alias off; an invalid pattern, or an alias named
+// after a protected model, is an error. Patterns are compiled here, once per
+// configuration load.
+func compileAliases(configured map[string]string, protected []string) (map[string]compiledAlias, error) {
 	merged := map[string]string{}
 	for k, v := range defaultFamilyAliases {
 		merged[k] = v
@@ -57,8 +64,15 @@ func compileAliases(configured map[string]string) (map[string]compiledAlias, err
 		}
 		merged[k] = v
 	}
+	reserved := map[string]bool{}
+	for _, name := range append(append([]string(nil), defaultProtectedModels...), protected...) {
+		reserved[strings.ToLower(strings.TrimSpace(name))] = true
+	}
 	out := make(map[string]compiledAlias, len(merged))
 	for name, expr := range merged {
+		if reserved[name] {
+			return nil, fmt.Errorf("alias %q is a protected model name", name)
+		}
 		re, err := regexp.Compile(expr)
 		if err != nil {
 			return nil, fmt.Errorf("alias %q: %w", name, err)
@@ -68,20 +82,33 @@ func compileAliases(configured map[string]string) (map[string]compiledAlias, err
 	return out, nil
 }
 
-// registeredModel is one model id offered by one credential provider.
+// registeredModel is one model id offered by one credential provider. id is
+// exactly as registered: it is what a route targets and what is published.
 type registeredModel struct {
 	provider string
 	id       string
 }
 
+// matchKey is the name alias patterns are matched against: the registered id
+// without a "<provider>/" prefix. The host can register only the prefixed
+// form, so the key is never used as a target.
+func (m registeredModel) matchKey() string {
+	if p, rest, ok := strings.Cut(m.id, "/"); ok && strings.EqualFold(p, m.provider) {
+		return rest
+	}
+	return m.id
+}
+
+func (m registeredModel) prefixed() bool { return m.matchKey() != m.id }
+
 // resolveAlias picks the highest-version model matching the alias. On equal
-// versions the provider earlier in preference wins.
+// versions the provider earlier in preference wins, then an unprefixed id.
 func resolveAlias(alias compiledAlias, models []registeredModel, preference []string) (registeredModel, bool) {
 	var best registeredModel
 	var bestVersion []int
 	found := false
 	for _, m := range models {
-		groups := alias.pattern.FindStringSubmatch(m.id)
+		groups := alias.pattern.FindStringSubmatch(m.matchKey())
 		if groups == nil {
 			continue
 		}
@@ -91,7 +118,14 @@ func resolveAlias(alias compiledAlias, models []registeredModel, preference []st
 			version = append(version, n)
 		}
 		cmp := compareVersions(version, bestVersion)
-		if !found || cmp > 0 || (cmp == 0 && providerRank(m.provider, preference) < providerRank(best.provider, preference)) {
+		if cmp == 0 && found {
+			if r, br := providerRank(m.provider, preference), providerRank(best.provider, preference); r != br {
+				cmp = br - r
+			} else if best.prefixed() && !m.prefixed() {
+				cmp = 1
+			}
+		}
+		if !found || cmp > 0 {
 			best, bestVersion, found = m, version, true
 		}
 	}
@@ -281,11 +315,8 @@ func registeredModelsFrom(resp pluginapi.HostAuthModelsResponse) []registeredMod
 	for _, cred := range resp.Credentials {
 		provider := strings.ToLower(strings.TrimSpace(cred.Provider))
 		for _, id := range cred.Models {
+			// Kept exactly as registered, prefix included: see matchKey.
 			id = strings.TrimSpace(id)
-			// Registry ids may carry a "provider/" prefix; routing needs the bare name.
-			if p, rest, ok := strings.Cut(id, "/"); ok && strings.EqualFold(p, provider) {
-				id = rest
-			}
 			m := registeredModel{provider: provider, id: id}
 			if id != "" && provider != "" && !seen[m] {
 				seen[m] = true
@@ -303,15 +334,30 @@ func registeredModelsFrom(resp pluginapi.HostAuthModelsResponse) []registeredMod
 }
 
 // resolveFamilyAlias resolves a requested model name if it is an alias that
-// currently matches a registered model. A concrete model id is never an alias.
+// currently matches a registered model. A name that is not an alias costs a
+// map lookup only.
 func resolveFamilyAlias(cfg pluginConfig, requested string) (registeredModel, bool) {
-	alias, ok := cfg.familyAliases[strings.ToLower(strings.TrimSpace(requested))]
+	name := strings.ToLower(strings.TrimSpace(requested))
+	alias, ok := cfg.familyAliases[name]
 	if !ok {
 		return registeredModel{}, false
 	}
 	models, ok := hostModels.get()
 	if !ok {
 		return registeredModel{}, false
+	}
+	return eligibleAlias(cfg, name, alias, models)
+}
+
+// eligibleAlias is the one resolution routing and publication share. A name
+// the host registers as a model id is that model, never an alias: the host
+// accepts the first router that claims a request, so claiming it would
+// rewrite traffic meant for the concrete model.
+func eligibleAlias(cfg pluginConfig, name string, alias compiledAlias, models []registeredModel) (registeredModel, bool) {
+	for _, m := range models {
+		if strings.EqualFold(m.id, name) {
+			return registeredModel{}, false
+		}
 	}
 	return resolveAlias(alias, models, cfg.advanced.ProviderPreference)
 }
@@ -332,7 +378,7 @@ func resolvedAliases(cfg pluginConfig) []publishedAlias {
 	}
 	var out []publishedAlias
 	for name, alias := range cfg.familyAliases {
-		if target, ok := resolveAlias(alias, models, cfg.advanced.ProviderPreference); ok {
+		if target, ok := eligibleAlias(cfg, name, alias, models); ok {
 			out = append(out, publishedAlias{Alias: name, Model: target.id, Provider: target.provider})
 		}
 	}

@@ -67,6 +67,9 @@ type advancedConfig struct {
 	// ProviderPreference breaks ties when several providers register the same
 	// newest model.
 	ProviderPreference []string `json:"provider_preference"`
+	// ProtectedModels adds model names that can never be aliases, on top of
+	// the decision plugin's built-in ones.
+	ProtectedModels []string `json:"protected_models"`
 
 	// QuotaWindows replaces the built-in description of where a provider's
 	// quota numbers live, keyed by provider ("claude", "codex"). Providers
@@ -117,7 +120,7 @@ func defaultAdvanced() advancedConfig {
 func defaultConfig() pluginConfig {
 	allowAll := true
 	// The built-in patterns are constants, so compiling them cannot fail.
-	aliases, _ := compileAliases(nil)
+	aliases, _ := compileAliases(nil, nil)
 	return pluginConfig{
 		AllowAllAPIKeys: &allowAll,
 		advanced:        defaultAdvanced(),
@@ -194,7 +197,7 @@ func parseConfig(raw []byte) (pluginConfig, error) {
 	if len(adv.ProviderPreference) == 0 {
 		adv.ProviderPreference = fallback.ProviderPreference
 	}
-	aliases, err := compileAliases(adv.FamilyAliases)
+	aliases, err := compileAliases(adv.FamilyAliases, adv.ProtectedModels)
 	if err != nil {
 		return pluginConfig{}, fmt.Errorf("advanced.aliases: %w", err)
 	}
