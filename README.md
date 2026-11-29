@@ -167,8 +167,11 @@ the identity picked.
 The host keys bindings by provider and model. A family alias is resolved to the
 model it routes to, with or without `provider`. Without `provider` the plugin
 asks every provider that registers the model, plus any the session was seen on,
-and reports `bound` only when they all name one account; different accounts are
-`ambiguous`. `provider` narrows the lookup to that provider. The lookup is made
+and reports `bound` only when one account is named and every other provider is
+`unbound` or names the same account. Different accounts, or an explicit
+`ambiguous` from any provider, are `ambiguous`; a bound answer next to a failed
+or `unsupported` lookup is `unsupported`, because the missing answer could name
+another account. `provider` narrows the lookup to that provider. The lookup is made
 per request outside the shared cache, so any number of sessions still share one
 upstream quota fetch, and concurrent polls that miss the cache share one fetch
 too.

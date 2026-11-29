@@ -58,10 +58,10 @@ type affinityTarget struct {
 // an alias is resolved whether or not a provider was given, and the routes
 // the ledger saw serve the session are added. An explicit provider narrows
 // the lookup to that provider. Every candidate is asked, and the session is
-// "bound" only to one distinct account: different accounts on different
-// providers are "ambiguous", since provider preference says nothing about
-// which one this session used. A lookup the host cannot answer at all is
-// "unsupported".
+// "bound" only to one distinct account and only when no other candidate's
+// answer could hide a different one (see mergeAffinity): different accounts
+// on different providers are "ambiguous", since provider preference says
+// nothing about which one this session used.
 func lookupSession(cfg pluginConfig, client authenticatedClient, sessionID, model, provider string) *sessionBinding {
 	identity, routes, owned := sessions.sessionFor(sessionID, client.key)
 	if !owned {
@@ -101,32 +101,63 @@ func lookupSession(cfg pluginConfig, client authenticatedClient, sessionID, mode
 		add("mixed", routed)
 	}
 
-	bound := map[string]bool{}
-	var authIndex string
-	best := &sessionBinding{Status: pluginapi.HostAffinityStatusUnsupported}
+	answers := make([]affinityAnswerOf, 0, len(targets))
 	for _, t := range targets {
 		resp, err := affinityLookup(pluginapi.HostAffinityLookupRequest{Provider: t.provider, Model: t.model, SessionID: identity})
-		if err != nil {
+		answers = append(answers, affinityAnswerOf{resp: resp, err: err})
+	}
+	return mergeAffinity(answers)
+}
+
+// affinityAnswerOf is one candidate's host answer.
+type affinityAnswerOf struct {
+	resp pluginapi.HostAffinityLookupResponse
+	err  error
+}
+
+// mergeAffinity combines the candidates' answers conservatively, because a
+// client trusts "bound" over every other hint:
+//
+//   - any explicit host ambiguity, or bound answers naming different
+//     accounts, is "ambiguous";
+//   - one account is "bound" only if every other candidate answered unbound
+//     or named the same account; a failed, unsupported or unrecognised answer
+//     could hide another account, so the result is then "unsupported";
+//   - with no bound answer, ambiguous beats unbound beats unsupported.
+func mergeAffinity(answers []affinityAnswerOf) *sessionBinding {
+	bound := map[string]bool{}
+	var authIndex string
+	incomplete := false
+	best := pluginapi.HostAffinityStatusUnsupported
+	for _, a := range answers {
+		status := a.resp.Status
+		switch {
+		case a.err != nil:
+			incomplete = true
 			continue
-		}
-		if resp.Status == pluginapi.HostAffinityStatusBound && resp.AuthIndex != "" {
-			if !bound[resp.AuthIndex] {
-				bound[resp.AuthIndex] = true
-				authIndex = resp.AuthIndex
-			}
+		case status == pluginapi.HostAffinityStatusBound && a.resp.AuthIndex != "":
+			bound[a.resp.AuthIndex] = true
+			authIndex = a.resp.AuthIndex
 			continue
+		case status == pluginapi.HostAffinityStatusAmbiguous:
+			return &sessionBinding{Status: pluginapi.HostAffinityStatusAmbiguous}
+		case status != pluginapi.HostAffinityStatusUnbound:
+			// Unsupported, unknown, or bound without an account.
+			incomplete = true
 		}
-		if statusWeight[resp.Status] > statusWeight[best.Status] {
-			best = &sessionBinding{Status: resp.Status}
+		if statusWeight[status] > statusWeight[best] {
+			best = status
 		}
 	}
-	switch len(bound) {
-	case 0:
-		return best
-	case 1:
+	switch {
+	case len(bound) > 1:
+		return &sessionBinding{Status: pluginapi.HostAffinityStatusAmbiguous}
+	case len(bound) == 1 && incomplete:
+		return &sessionBinding{Status: pluginapi.HostAffinityStatusUnsupported}
+	case len(bound) == 1:
 		return &sessionBinding{Status: pluginapi.HostAffinityStatusBound, AuthIndex: authIndex}
 	default:
-		return &sessionBinding{Status: pluginapi.HostAffinityStatusAmbiguous}
+		return &sessionBinding{Status: best}
 	}
 }
 
