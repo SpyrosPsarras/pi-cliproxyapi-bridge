@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"time"
 
@@ -100,6 +101,57 @@ type modelOverride struct {
 	Cost          *modelCost `json:"cost"`
 }
 
+const (
+	// maxTTLSeconds caps the cache TTLs at one day.
+	maxTTLSeconds = 24 * 60 * 60
+	// maxPaceMinutes caps the pace lookback and minimum span at one week.
+	maxPaceMinutes = 7 * 24 * 60
+)
+
+// camelCaseAdvancedKeys accepts the spellings the approved OpenSpec change
+// uses next to the repository's snake_case ones, so a value pasted from the
+// artifacts is applied rather than silently ignored as an unknown key.
+var camelCaseAdvancedKeys = map[string]string{
+	"paceLookbackMinutes": "pace_lookback_minutes",
+	"paceMinMinutes":      "pace_min_minutes",
+	"providerPreference":  "provider_preference",
+	"protectedModels":     "protected_models",
+}
+
+// normalizeAdvancedKeys rewrites the camelCase spellings to snake_case. Both
+// spellings of one key may be given only with the same value.
+func normalizeAdvancedKeys(blob []byte) ([]byte, error) {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(blob, &raw); err != nil {
+		return nil, fmt.Errorf("advanced must be a JSON object: %w", err)
+	}
+	changed := false
+	for camel, snake := range camelCaseAdvancedKeys {
+		value, ok := raw[camel]
+		if !ok {
+			continue
+		}
+		if existing, both := raw[snake]; both && !sameJSON(existing, value) {
+			return nil, fmt.Errorf("advanced: %s and %s are the same setting with different values; keep one", camel, snake)
+		}
+		raw[snake] = value
+		delete(raw, camel)
+		changed = true
+	}
+	if !changed {
+		return blob, nil
+	}
+	return json.Marshal(raw)
+}
+
+func sameJSON(a, b json.RawMessage) bool {
+	var x, y any
+	if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
+		return false
+	}
+	return reflect.DeepEqual(x, y)
+}
+
 func defaultAdvanced() advancedConfig {
 	return advancedConfig{
 		ManagementURL:    "http://127.0.0.1:8317/v0/management",
@@ -162,7 +214,11 @@ func parseConfig(raw []byte) (pluginConfig, error) {
 
 	adv := defaultAdvanced()
 	if blob := strings.TrimSpace(cfg.Advanced); blob != "" {
-		if err := json.Unmarshal([]byte(blob), &adv); err != nil {
+		normalized, err := normalizeAdvancedKeys([]byte(blob))
+		if err != nil {
+			return pluginConfig{}, err
+		}
+		if err := json.Unmarshal(normalized, &adv); err != nil {
 			return pluginConfig{}, fmt.Errorf("advanced must be a JSON object: %w", err)
 		}
 	}
@@ -180,6 +236,10 @@ func parseConfig(raw []byte) (pluginConfig, error) {
 	if adv.CapabilitiesTTLSeconds <= 0 {
 		adv.CapabilitiesTTLSeconds = fallback.CapabilitiesTTLSeconds
 	}
+	// Bounded before any conversion to time.Duration, which would otherwise
+	// overflow an enormous value into a negative one.
+	adv.UsageTTLSeconds = min(adv.UsageTTLSeconds, maxTTLSeconds)
+	adv.CapabilitiesTTLSeconds = min(adv.CapabilitiesTTLSeconds, maxTTLSeconds)
 	adv.XAIClientVersion = strings.TrimSpace(adv.XAIClientVersion)
 	if adv.XAIClientVersion == "" {
 		adv.XAIClientVersion = fallback.XAIClientVersion
@@ -190,6 +250,8 @@ func parseConfig(raw []byte) (pluginConfig, error) {
 	if adv.PaceMinMinutes <= 0 {
 		adv.PaceMinMinutes = fallback.PaceMinMinutes
 	}
+	adv.PaceLookbackMinutes = min(adv.PaceLookbackMinutes, maxPaceMinutes)
+	adv.PaceMinMinutes = min(adv.PaceMinMinutes, maxPaceMinutes)
 	// A minimum longer than the history kept could never be met.
 	if adv.PaceMinMinutes > adv.PaceLookbackMinutes {
 		adv.PaceMinMinutes = adv.PaceLookbackMinutes
