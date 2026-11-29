@@ -205,15 +205,13 @@ func usageServer(t *testing.T, body string) (pluginConfig, *fakeManagement) {
 	cfg := fake.config(t, "")
 	cfg.advanced.ManagementURL = server.URL + "/v0/management"
 
-	savedCache := usageCache
-	usageCache = newTTLCache()
-	t.Cleanup(func() { usageCache = savedCache })
+	installState(t, cfg)
 	return cfg, fake
 }
 
 func serveUsage(t *testing.T, cfg pluginConfig, query url.Values, contract int) []byte {
 	t.Helper()
-	raw, err := handleUsage(cfg, authenticatedClient{KeyHint: "k", Permissions: []string{permissionUsage}}, query, contract)
+	raw, err := handleUsage(newStateLike(cfg), authenticatedClient{KeyHint: "k", Permissions: []string{permissionUsage}}, query, contract)
 	if err != nil {
 		t.Fatalf("handleUsage: %v", err)
 	}
@@ -244,7 +242,7 @@ func TestUsagePaceIsV2OnlyAndV1IsByteIdentical(t *testing.T) {
 	}
 
 	v1WithHistory := serveUsage(t, cfg, url.Values{}, contractV1)
-	cached, _, ok := usageCache.get("usage")
+	cached, _, ok := currentState().cache.get("usage")
 	if !ok {
 		t.Fatal("usage was not cached")
 	}

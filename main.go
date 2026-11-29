@@ -63,7 +63,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -139,19 +139,37 @@ type managementRegistrationResponse struct {
 
 // ---- plugin state ----
 
+// pluginState is one configuration generation: the parsed config and the
+// caches built from it. It is replaced as a whole on reconfiguration and read
+// with a single atomic load, so a request never mixes an old config with a new
+// cache, and the hot model.route path takes no lock at all.
+type pluginState struct {
+	cfg pluginConfig
+	err error
+	// cache holds the rendered usage and well-known documents.
+	cache *ttlCache
+}
+
+func newPluginState(cfg pluginConfig, err error) *pluginState {
+	return &pluginState{cfg: cfg, err: err, cache: newTTLCache()}
+}
+
 var (
-	stateMu    sync.RWMutex
-	config     = defaultConfig()
-	configErr  error
-	usageCache = newTTLCache()
-	capCache   = newTTLCache()
+	state      atomic.Pointer[pluginState]
 	refreshers = newRateLimiter()
 )
 
+func init() {
+	state.Store(newPluginState(defaultConfig(), nil))
+}
+
+func currentState() *pluginState {
+	return state.Load()
+}
+
 func currentConfig() (pluginConfig, error) {
-	stateMu.RLock()
-	defer stateMu.RUnlock()
-	return config, configErr
+	st := currentState()
+	return st.cfg, st.err
 }
 
 func main() {}
@@ -269,20 +287,13 @@ func applyLifecycleConfig(request []byte) {
 		_ = json.Unmarshal(request, &lifecycle)
 	}
 	parsed, err := parseConfig(lifecycle.ConfigYAML)
-
-	stateMu.Lock()
-	defer stateMu.Unlock()
 	if err != nil {
 		// Fail closed: keep no client keys so every request is refused until
 		// the operator fixes the configuration.
-		config = defaultConfig()
-		configErr = err
+		state.Store(newPluginState(defaultConfig(), err))
 		return
 	}
-	config = parsed
-	configErr = nil
-	usageCache = newTTLCache()
-	capCache = newTTLCache()
+	state.Store(newPluginState(parsed, nil))
 }
 
 // keyCheckboxFields declares one checkbox per API key the proxy accepts, so the
@@ -367,8 +378,9 @@ func handleResourceRequest(raw []byte) ([]byte, error) {
 		return okEnvelope(panelResponse())
 	}
 
-	cfg, cfgErr := currentConfig()
-	if cfgErr != nil {
+	st := currentState()
+	cfg := st.cfg
+	if st.err != nil {
 		return okEnvelope(jsonResponse(http.StatusServiceUnavailable, map[string]string{"error": "plugin configuration is invalid"}))
 	}
 
@@ -391,9 +403,9 @@ func handleResourceRequest(raw []byte) ([]byte, error) {
 	case strings.HasSuffix(req.Path, routeCapabilities):
 		return handleCapabilities(cfg, client, contractFrom(req.Headers))
 	case strings.HasSuffix(req.Path, routeUsage):
-		return handleUsage(cfg, client, req.Query, contractFrom(req.Headers))
+		return handleUsage(st, client, req.Query, contractFrom(req.Headers))
 	case strings.HasSuffix(req.Path, routeWellKnown):
-		return handleWellKnown(cfg, req.Query, contractFrom(req.Headers))
+		return handleWellKnown(st, req.Query, contractFrom(req.Headers))
 	default:
 		return okEnvelope(jsonResponse(http.StatusNotFound, map[string]string{"error": "not found"}))
 	}
@@ -467,7 +479,8 @@ func handleCapabilities(cfg pluginConfig, client authenticatedClient, contract i
 	return okEnvelope(jsonResponse(http.StatusOK, doc))
 }
 
-func handleUsage(cfg pluginConfig, client authenticatedClient, query url.Values, contract int) ([]byte, error) {
+func handleUsage(st *pluginState, client authenticatedClient, query url.Values, contract int) ([]byte, error) {
+	cfg, usageCache := st.cfg, st.cache
 	if !client.allows(permissionUsage) {
 		return okEnvelope(jsonResponse(http.StatusForbidden, map[string]string{"error": "usage is not enabled for this key"}))
 	}
@@ -563,7 +576,8 @@ func shapeForContract(encoded []byte, contract int, client authenticatedClient, 
 
 // handleWellKnown serves the model catalogue. Like usage, the document is
 // identical for every authorized caller, so one cache entry serves all.
-func handleWellKnown(cfg pluginConfig, query url.Values, contract int) ([]byte, error) {
+func handleWellKnown(st *pluginState, query url.Values, contract int) ([]byte, error) {
+	cfg, usageCache := st.cfg, st.cache
 	const cacheKey = "well-known"
 	ttl := time.Duration(cfg.advanced.CapabilitiesTTLSeconds) * time.Second
 
