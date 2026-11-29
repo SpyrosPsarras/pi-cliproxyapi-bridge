@@ -30,6 +30,9 @@ type usageDocument struct {
 	// Session is the account the requesting client session is bound to.
 	// Attached per request for contract v2 only, outside the shared cache.
 	Session *sessionBinding `json:"session,omitempty"`
+	// Routing is the host's routing strategy. Attached at serve time for
+	// contract v2 only.
+	Routing *documentRouting `json:"routing,omitempty"`
 }
 
 type clientIdentity struct {
@@ -56,6 +59,12 @@ type usageAccount struct {
 	Supported     bool         `json:"supported"`
 	Error         string       `json:"error,omitempty"`
 	Groups        []quotaGroup `json:"groups"`
+	// Priority, Weight and Routing are attached at serve time for contract
+	// v2 only; the cached document never carries them, so v1 stays
+	// byte-compatible.
+	Priority *int            `json:"priority,omitempty"`
+	Weight   *int64          `json:"weight,omitempty"`
+	Routing  *accountRouting `json:"routing,omitempty"`
 }
 
 type quotaGroup struct {
@@ -131,8 +140,12 @@ func buildUsage(ctx context.Context, cfg pluginConfig) (usageDocument, error) {
 		Unsupported:   []string{},
 	}
 
+	// The strategy read never fails the document: unknown is round-robin.
+	routing := routingSnapshot{strategy: cfg.fetchRoutingStrategy(ctx), inputs: map[string]routingInput{}}
+
 	unsupported := map[string]bool{}
 	for _, file := range files {
+		routing.inputs[file.AuthIndex] = routingInputFor(file)
 		provider := normalizeProvider(file.Provider)
 		if provider == "" {
 			provider = normalizeProvider(file.Type)
@@ -182,6 +195,7 @@ func buildUsage(ctx context.Context, cfg pluginConfig) (usageDocument, error) {
 	}
 	sort.Strings(doc.Unsupported)
 	paceStore.prune(time.Now(), cfg.paceLookback())
+	routingState.set(routing)
 	return doc, nil
 }
 

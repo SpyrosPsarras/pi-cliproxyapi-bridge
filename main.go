@@ -586,6 +586,7 @@ func shapeForContract(encoded []byte, contract int, client authenticatedClient, 
 	if extras.paceMinSpan > 0 {
 		attachPace(&doc, paceStore, extras.paceMinSpan)
 	}
+	attachRouting(&doc, routingState.get(), time.Now())
 	doc.Session = extras.session
 
 	patched, err := json.Marshal(doc)
