@@ -22,7 +22,7 @@ type usageRecord struct {
 	AuthIndex   string `json:"AuthIndex"`
 	RequestedAt string `json:"RequestedAt"`
 	Failed      bool   `json:"Failed"`
-	Detail    struct {
+	Detail      struct {
 		InputTokens     int64 `json:"InputTokens"`
 		OutputTokens    int64 `json:"OutputTokens"`
 		ReasoningTokens int64 `json:"ReasoningTokens"`
