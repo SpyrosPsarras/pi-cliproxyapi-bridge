@@ -166,12 +166,57 @@ per request outside the shared cache, so any number of sessions still share one
 upstream quota fetch, and concurrent polls that miss the cache share one fetch
 too.
 
+Whenever the request carries `session`, v2 also reports where the calling key's
+latest successful request in that session actually went, which can differ from
+the binding after a fallback (the bound account cooled down and another one
+served):
+
+```json
+"session": { "status": "bound", "authIndex": "abc123",
+             "lastServed": { "authIndex": "def456", "provider": "codex",
+                             "at": "2026-11-30T12:00:00Z" } }
+```
+
+`lastServed` comes from the same usage events, kept per client key and session
+(4096 sessions, 24 hours, failed requests ignored); another key never sees it.
+With `session` but no `model` no affinity lookup is made and `session` carries
+only `lastServed`, without `status`.
+
+`usage` on v2 also tells which account new requests go to. Every account carries
+`priority` (0 when unset), `weight` (1 when unset) and `routing`, and the
+document carries the host's strategy:
+
+```json
+"routing": { "strategy": "round-robin" },
+"accounts": [
+  { "authIndex": "abc123", "priority": 100, "weight": 1,
+    "routing": { "active": true, "share": 1 } },
+  { "authIndex": "def456", "priority": 50, "weight": 1,
+    "routing": { "active": false, "share": 0 } } ]
+```
+
+Like the host's selector, per provider only the available accounts (not
+disabled, not unavailable, not cooling down) with the highest priority are
+`active`. `share` is the expected fraction of new requests: `1/n` under
+`round-robin`, `weight / sum(weights)` under `weighted-round-robin` (a weight of 0
+or less excludes the account there), and `1` for the first account by
+credential id under `fill-first`. Priority, weight, credential id and the
+cooldown deadline (`next_retry_after`) are read from the management
+`auth-files` list on every upstream refresh; the strategy from the management
+`GET /routing/strategy` on the same refresh, reading as `round-robin` when it
+cannot be read. Session affinity still keeps a bound session on its account;
+`session` reports that.
+
 `well-known` on v2 adds `aliases`, every model family alias that currently
 resolves (see [Model family aliases](#model-family-aliases)):
 
 ```json
-"aliases": [ { "alias": "opus", "model": "claude-opus-5-5", "provider": "claude" } ]
+"aliases": [ { "alias": "opus", "model": "claude-opus-5-5", "provider": "claude",
+               "pattern": "^claude-opus-(\\d+)(?:-(\\d+))?$" } ]
 ```
+
+`pattern` is the regular expression the alias resolves with, so a client can
+tell which concrete models belong to the family.
 
 Every response echoes `X-Pi-Contract` and `X-Pi-Contract-Latest`, so a client
 can detect that a newer contract exists and warn without parsing the body.
