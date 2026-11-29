@@ -489,6 +489,14 @@ func handleUsage(cfg pluginConfig, client authenticatedClient, query url.Values,
 	}
 
 	extras := usageExtras{paceMinSpan: cfg.paceMinSpan()}
+	// The session lookup is a cheap in-process host call made per request, so
+	// clients with different sessions still share one upstream fetch.
+	if contract >= contractLatest {
+		sessionID, model := strings.TrimSpace(query.Get("session")), strings.TrimSpace(query.Get("model"))
+		if sessionID != "" && model != "" {
+			extras.session = lookupSession(cfg, sessionID, model, query.Get("provider"))
+		}
+	}
 
 	if cached, storedAt, ok := usageCache.get(cacheKey); ok {
 		return okEnvelope(rawJSONResponse(http.StatusOK,
@@ -518,6 +526,8 @@ type usageExtras struct {
 	// paceMinSpan is the shortest history a pace is published for; zero
 	// publishes no pace at all.
 	paceMinSpan time.Duration
+	// session is the requesting session's binding, nil when not asked for.
+	session *sessionBinding
 }
 
 // shapeForContract renders the cached upstream document for one contract
@@ -542,6 +552,7 @@ func shapeForContract(encoded []byte, contract int, client authenticatedClient, 
 	if extras.paceMinSpan > 0 {
 		attachPace(&doc, paceStore, extras.paceMinSpan)
 	}
+	doc.Session = extras.session
 
 	patched, err := json.Marshal(doc)
 	if err != nil {

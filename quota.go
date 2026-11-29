@@ -27,6 +27,9 @@ type usageDocument struct {
 	// Models carries cumulative per-model token counters. Attached at serve
 	// time for contract v2 only, so the v1 shape stays byte-compatible.
 	Models []modelTokenUsage `json:"models,omitempty"`
+	// Session is the account the requesting client session is bound to.
+	// Attached per request for contract v2 only, outside the shared cache.
+	Session *sessionBinding `json:"session,omitempty"`
 }
 
 type clientIdentity struct {

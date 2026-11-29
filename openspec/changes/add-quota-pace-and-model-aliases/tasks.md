@@ -11,7 +11,7 @@
 
 ## 3. Session-bound account
 
-- [ ] 3.1 Add the `host.affinity.lookup` callback and attach `session: {status, authIndex}` at serve time when `session` and `model` query parameters are present; test that two sessions share one upstream fetch and differ only in `session`.
+- [x] 3.1 Add the `host.affinity.lookup` callback and attach `session: {status, authIndex}` at serve time when `session` and `model` query parameters are present; test that two sessions share one upstream fetch and differ only in `session`.
 
 ## 4. Model aliases
 
