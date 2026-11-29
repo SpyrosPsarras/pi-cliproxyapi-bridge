@@ -56,6 +56,7 @@ static void free_host_buffer(void* ptr, size_t len) {
 import "C"
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -601,7 +602,7 @@ func handleWellKnown(st *pluginState, query url.Values, contract int) ([]byte, e
 		usageCache.invalidate(cacheKey)
 	}
 	if cached, _, ok := usageCache.get(cacheKey); ok {
-		return okEnvelope(rawJSONResponse(http.StatusOK, shapeDiscovery(cached, contract), contract))
+		return okEnvelope(rawJSONResponse(http.StatusOK, shapeWellKnown(cfg, cached, contract), contract))
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -617,7 +618,42 @@ func handleWellKnown(st *pluginState, query url.Values, contract int) ([]byte, e
 		return nil, err
 	}
 	usageCache.put(cacheKey, encoded, ttl)
-	return okEnvelope(rawJSONResponse(http.StatusOK, shapeDiscovery(encoded, contract), contract))
+	return okEnvelope(rawJSONResponse(http.StatusOK, shapeWellKnown(cfg, encoded, contract), contract))
+}
+
+// shapeWellKnown renders the cached discovery document for one contract.
+func shapeWellKnown(cfg pluginConfig, encoded []byte, contract int) []byte {
+	if contract < contractLatest {
+		return shapeDiscovery(encoded, contract)
+	}
+	return withAliases(encoded, resolvedAliases(cfg))
+}
+
+// withAliases attaches the alias resolution to an encoded discovery document
+// that carries none. The resolution comes from the same freshness-bounded
+// resolver as routing, never from the discovery cache, so Pi is never told a
+// target the router no longer uses. The rest of the document is left
+// byte-for-byte as cached.
+func withAliases(encoded []byte, aliases []publishedAlias) []byte {
+	if len(aliases) == 0 {
+		return encoded
+	}
+	trimmed := bytes.TrimRight(encoded, " \t\r\n")
+	if len(trimmed) < 2 || trimmed[len(trimmed)-1] != '}' {
+		return encoded
+	}
+	list, err := json.Marshal(aliases)
+	if err != nil {
+		return encoded
+	}
+	out := make([]byte, 0, len(trimmed)+len(list)+12)
+	out = append(out, trimmed[:len(trimmed)-1]...)
+	if len(bytes.TrimSpace(trimmed[1:len(trimmed)-1])) > 0 {
+		out = append(out, ',')
+	}
+	out = append(out, `"aliases":`...)
+	out = append(out, list...)
+	return append(out, '}')
 }
 
 // shapeDiscovery strips the v2-only sections for v1 callers, so the document

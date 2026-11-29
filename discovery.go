@@ -386,7 +386,8 @@ func buildDiscovery(ctx context.Context, cfg pluginConfig, publicBaseURL string)
 	}
 
 	doc.Providers = providerHealth(ctx, cfg)
-	doc.Aliases = resolvedAliases(cfg)
+	// Aliases are not part of the cached document: they are attached per v2
+	// request from the resolver routing uses (see withAliases).
 	return doc, nil
 }
 

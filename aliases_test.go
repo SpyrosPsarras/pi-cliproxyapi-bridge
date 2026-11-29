@@ -219,11 +219,10 @@ func TestWellKnownAliasesAreV2Only(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	withAliases := base
-	withAliases.Aliases = resolvedAliases(defaultConfig())
-	encoded, err := json.Marshal(withAliases)
-	if err != nil {
-		t.Fatal(err)
+	encoded := withAliases(without, resolvedAliases(defaultConfig()))
+	var decoded discoveryDocument
+	if err := json.Unmarshal(encoded, &decoded); err != nil || len(decoded.Aliases) == 0 {
+		t.Fatalf("spliced document does not decode with aliases: %v %s", err, encoded)
 	}
 
 	v1 := shapeDiscovery(encoded, contractV1)
@@ -234,7 +233,7 @@ func TestWellKnownAliasesAreV2Only(t *testing.T) {
 		t.Fatalf("v1 is not byte-identical with and without aliases:\n%s\n%s", v1, shapeDiscovery(without, contractV1))
 	}
 
-	if !strings.Contains(string(shapeDiscovery(encoded, contractLatest)),
+	if !strings.Contains(string(shapeWellKnown(defaultConfig(), without, contractLatest)),
 		`{"alias":"opus","model":"claude-opus-5-5","provider":"claude"}`) {
 		t.Fatal("v2 lost the opus resolution")
 	}
