@@ -56,7 +56,7 @@ func sampleUsageJSON(t *testing.T) []byte {
 // sees no change at all.
 func TestShapeForContractV1IsUnchanged(t *testing.T) {
 	encoded := sampleUsageJSON(t)
-	shaped := shapeForContract(encoded, contractV1, authenticatedClient{KeyHint: "sk-abc…1234"}, time.Now(), time.Minute)
+	shaped := shapeForContract(encoded, contractV1, authenticatedClient{KeyHint: "sk-abc…1234"}, time.Now(), time.Minute, usageExtras{})
 
 	if string(shaped) != string(encoded) {
 		t.Fatalf("v1 payload was modified:\n got %s\nwant %s", shaped, encoded)
@@ -69,7 +69,7 @@ func TestShapeForContractV1IsUnchanged(t *testing.T) {
 // v2 adds cache provenance and the client hint on top of the same accounts.
 func TestShapeForContractV2AddsSections(t *testing.T) {
 	shaped := shapeForContract(sampleUsageJSON(t), contractLatest,
-		authenticatedClient{KeyHint: "sk-abc…1234"}, time.Unix(1785000000, 0), 90*time.Second)
+		authenticatedClient{KeyHint: "sk-abc…1234"}, time.Unix(1785000000, 0), 90*time.Second, usageExtras{})
 
 	var doc usageDocument
 	if err := json.Unmarshal(shaped, &doc); err != nil {

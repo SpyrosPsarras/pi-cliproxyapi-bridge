@@ -61,6 +61,9 @@ type quotaGroup struct {
 	RemainingFraction float64      `json:"remainingFraction"`
 	ResetTime         string       `json:"resetTime,omitempty"`
 	Models            []quotaModel `json:"models,omitempty"`
+	// Pace is attached at serve time for contract v2 only; the cached
+	// document never carries it, so v1 stays byte-compatible.
+	Pace *quotaPace `json:"pace,omitempty"`
 }
 
 // quotaModel is a per-model breakdown within a group, which providers like
@@ -164,6 +167,9 @@ func buildUsage(ctx context.Context, cfg pluginConfig) (usageDocument, error) {
 		} else if len(groups) > 0 {
 			// Groups stays an empty slice otherwise, never null.
 			account.Groups = groups
+			// Only real observations feed the pace history; a failed read
+			// says nothing about consumption.
+			paceStore.recordGroups(file.AuthIndex, groups, time.Now(), cfg.paceLookback())
 		}
 		doc.Accounts = append(doc.Accounts, account)
 	}
@@ -172,6 +178,7 @@ func buildUsage(ctx context.Context, cfg pluginConfig) (usageDocument, error) {
 		doc.Unsupported = append(doc.Unsupported, provider)
 	}
 	sort.Strings(doc.Unsupported)
+	paceStore.prune(time.Now(), cfg.paceLookback())
 	return doc, nil
 }
 

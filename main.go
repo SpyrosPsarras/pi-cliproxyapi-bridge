@@ -470,9 +470,11 @@ func handleUsage(cfg pluginConfig, client authenticatedClient, query url.Values,
 		}
 	}
 
+	extras := usageExtras{paceMinSpan: cfg.paceMinSpan()}
+
 	if cached, storedAt, ok := usageCache.get(cacheKey); ok {
 		return okEnvelope(rawJSONResponse(http.StatusOK,
-			shapeForContract(cached, contract, client, storedAt, ttl), contract))
+			shapeForContract(cached, contract, client, storedAt, ttl, extras), contract))
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -489,13 +491,21 @@ func handleUsage(cfg pluginConfig, client authenticatedClient, query url.Values,
 	}
 	storedAt := usageCache.put(cacheKey, encoded, ttl)
 	return okEnvelope(rawJSONResponse(http.StatusOK,
-		shapeForContract(encoded, contract, client, storedAt, ttl), contract))
+		shapeForContract(encoded, contract, client, storedAt, ttl, extras), contract))
+}
+
+// usageExtras carries what contract v2 attaches per request, outside the
+// shared cache.
+type usageExtras struct {
+	// paceMinSpan is the shortest history a pace is published for; zero
+	// publishes no pace at all.
+	paceMinSpan time.Duration
 }
 
 // shapeForContract renders the cached upstream document for one contract
-// version. v1 is the sidecar's shape exactly; v2 adds cache provenance and the
-// authenticated client hint.
-func shapeForContract(encoded []byte, contract int, client authenticatedClient, storedAt time.Time, ttl time.Duration) []byte {
+// version. v1 is the sidecar's shape exactly; v2 adds cache provenance, the
+// authenticated client hint and the per-window pace.
+func shapeForContract(encoded []byte, contract int, client authenticatedClient, storedAt time.Time, ttl time.Duration, extras usageExtras) []byte {
 	if contract < contractLatest {
 		return encoded
 	}
@@ -510,6 +520,9 @@ func shapeForContract(encoded []byte, contract int, client authenticatedClient, 
 		UpdatedAt: storedAt.UTC().Format(time.RFC3339),
 		Stale:     false,
 		TTLMs:     int(ttl.Milliseconds()),
+	}
+	if extras.paceMinSpan > 0 {
+		attachPace(&doc, paceStore, extras.paceMinSpan)
 	}
 
 	patched, err := json.Marshal(doc)

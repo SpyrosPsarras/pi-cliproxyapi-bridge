@@ -4,10 +4,10 @@
 
 ## 2. Quota pace
 
-- [ ] 2.1 Add `pace.go`: per `(authIndex, groupId)` sample history with lookback trimming and reset detection; unit tests for accumulation, trimming and both reset triggers.
-- [ ] 2.2 Compute `pace` (least-squares slope, multiplier, burnPerHour, exhaustAt, sampleMinutes) with the 15-minute / 3-sample minimum; tests for the 2.0x example, zero burn, exhausted window and too-short history.
-- [ ] 2.3 Record samples in `buildUsage` and attach `pace` to groups for contract v2 only; test that the v1 document is byte-identical with and without history.
-- [ ] 2.4 Add `advanced.paceLookbackMinutes` and `advanced.paceMinMinutes` with defaults 60 / 15; config test.
+- [x] 2.1 Add `pace.go`: per `(authIndex, groupId)` sample history with lookback trimming and reset detection; unit tests for accumulation, trimming and both reset triggers.
+- [x] 2.2 Compute `pace` (least-squares slope, multiplier, burnPerHour, exhaustAt, sampleMinutes) with the 15-minute / 3-sample minimum; tests for the 2.0x example, zero burn, exhausted window and too-short history.
+- [x] 2.3 Record samples in `buildUsage` and attach `pace` to groups for contract v2 only; test that the v1 document is byte-identical with and without history.
+- [x] 2.4 Add `advanced.paceLookbackMinutes` and `advanced.paceMinMinutes` with defaults 60 / 15; config test.
 
 ## 3. Session-bound account
 

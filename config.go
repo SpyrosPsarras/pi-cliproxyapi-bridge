@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -49,6 +50,12 @@ type advancedConfig struct {
 	// raise it without a new release.
 	XAIClientVersion string `json:"xai_client_version"`
 
+	// PaceLookbackMinutes is how much quota history the burn rate is fitted
+	// over. PaceMinMinutes is the shortest history a pace is published for;
+	// right after a reset the estimate is mostly noise.
+	PaceLookbackMinutes int `json:"pace_lookback_minutes"`
+	PaceMinMinutes      int `json:"pace_min_minutes"`
+
 	// QuotaWindows replaces the built-in description of where a provider's
 	// quota numbers live, keyed by provider ("claude", "codex"). Providers
 	// change the shape of these payloads without warning; the built-in rules
@@ -89,6 +96,8 @@ func defaultAdvanced() advancedConfig {
 		UsageTTLSeconds:        120,
 		CapabilitiesTTLSeconds: 300,
 		XAIClientVersion:       "1.0.13",
+		PaceLookbackMinutes:    60,
+		PaceMinMinutes:         15,
 	}
 }
 
@@ -156,11 +165,29 @@ func parseConfig(raw []byte) (pluginConfig, error) {
 	if adv.XAIClientVersion == "" {
 		adv.XAIClientVersion = fallback.XAIClientVersion
 	}
+	if adv.PaceLookbackMinutes <= 0 {
+		adv.PaceLookbackMinutes = fallback.PaceLookbackMinutes
+	}
+	if adv.PaceMinMinutes <= 0 {
+		adv.PaceMinMinutes = fallback.PaceMinMinutes
+	}
+	// A minimum longer than the history kept could never be met.
+	if adv.PaceMinMinutes > adv.PaceLookbackMinutes {
+		adv.PaceMinMinutes = adv.PaceLookbackMinutes
+	}
 	adv.ManagementURL = strings.TrimRight(strings.TrimSpace(adv.ManagementURL), "/")
 	adv.CPAMURL = strings.TrimRight(strings.TrimSpace(adv.CPAMURL), "/")
 
 	cfg.advanced = adv
 	return cfg, nil
+}
+
+func (c pluginConfig) paceLookback() time.Duration {
+	return time.Duration(c.advanced.PaceLookbackMinutes) * time.Minute
+}
+
+func (c pluginConfig) paceMinSpan() time.Duration {
+	return time.Duration(c.advanced.PaceMinMinutes) * time.Minute
 }
 
 func (c pluginConfig) allowAll() bool {
