@@ -21,7 +21,7 @@
 
 ## 5. Docs and rollout
 
-- [ ] 5.1 README: pace fields, `session` parameter, aliases and the new `advanced` keys; registry entry for v0.11.0.
+- [x] 5.1 README: pace fields, `session` parameter, aliases and the new `advanced` keys; registry entry for v0.11.0.
 - [ ] 5.2 Load test in a throwaway container on the production host next to anthropic-rewrite 0.4.0 and decision 0.1.0: plugins registered, usage v2 shows `pace` after 15 minutes, `haiku` chat request served by `claude-haiku-5-5`.
 - [ ] 5.3 Deploy `pi-bridge-v0.11.0.so` with `store.version` and an auto-rollback restart; confirm health, all three plugins registered, Pi quota still shown.
 - [ ] 5.4 In `abix5/cpa-decision`: remove the alias feature, release 0.2.0, deploy the same way; confirm `haiku` still resolves (now via pi-bridge).

@@ -113,6 +113,53 @@ section (`keyHint`).
 two snapshots to get usage over a period, the same way it diffs request counters.
 The field is left out until the first record arrives.
 
+`usage` on v2 adds a `pace` object to every quota group with enough history:
+
+```json
+{ "id": "five-hour", "remainingFraction": 0.40, "resetTime": "2026-11-30T16:00:00Z",
+  "pace": { "multiplier": 2.0, "burnPerHour": 0.2,
+            "exhaustAt": "2026-11-30T14:00:00Z", "sampleMinutes": 30 } }
+```
+
+- `multiplier` is the burn rate divided by the rate that would use up exactly
+  the remaining quota at `resetTime`: `1.0` lasts exactly, `2.0` runs out
+  halfway, below `1.0` the window outlasts its reset. `0` when nothing is being
+  spent or nothing is left.
+- `burnPerHour` is the fraction of the window spent per hour, the least-squares
+  slope over the history (providers round to whole percents, so a two-point
+  difference would jitter).
+- `exhaustAt` projects when the window runs out at this rate; omitted when
+  nothing is being spent.
+- `sampleMinutes` is how much history the estimate rests on.
+
+The plugin records one sample per window on every upstream refresh (so roughly
+every `usage_ttl_seconds` while anyone polls) and keeps `pace_lookback_minutes`
+of them in memory. A group carries `pace` once its history spans
+`pace_min_minutes`, holds at least 3 samples and has a known `resetTime`. A
+reset time moving by more than 60 s, or the remaining fraction rising by more
+than 0.02, starts a new window. History does not survive a host restart.
+
+`usage` on v2 also reports the account a client session is bound to when the
+request carries `session=<id>` and `model=<model>` (optionally `provider=`):
+
+```json
+"session": { "status": "bound", "authIndex": "abc123" }
+```
+
+`status` is the host's affinity outcome — `bound`, `unbound`, `ambiguous` or
+`unsupported` — and `authIndex` matches an account in the same document. The
+host keys bindings by provider, so without `provider` the plugin looks the
+session up on every provider that registers the model (a family alias is
+resolved first). The lookup is made per request outside the shared cache, so
+any number of sessions still share one upstream quota fetch.
+
+`well-known` on v2 adds `aliases`, every model family alias that currently
+resolves (see [Model family aliases](#model-family-aliases)):
+
+```json
+"aliases": [ { "alias": "opus", "model": "claude-opus-5-5", "provider": "claude" } ]
+```
+
 Every response echoes `X-Pi-Contract` and `X-Pi-Contract-Latest`, so a client
 can detect that a newer contract exists and warn without parsing the body.
 
@@ -223,6 +270,40 @@ safe — whichever the provider answers with produces the windows, and the first
 rule to claim an id wins. Setting `quota_windows` for a provider replaces its
 built-in rules entirely.
 
+## Model family aliases
+
+A client may ask for a model family instead of a version — `opus`, `sonnet`,
+`haiku`, `fable`, `gpt-astra`, `gpt-sol`, `gpt-terra`, `gpt-luna` — and gets the
+newest model of that family registered on any credential. The plugin registers
+a model router, so this works for every client, not only Pi: a request for
+`haiku` is routed to `claude-haiku-5-5` through the normal `claude` provider
+path, with the usual priorities and session affinity.
+
+Each alias is an anchored pattern over the registered model ids
+(`host.auth.models`, re-read at most once a minute); every capture group is a
+version component and the highest version wins, a missing minor version
+counting as `0`:
+
+| Alias | Pattern |
+| --- | --- |
+| `opus`, `sonnet`, `haiku`, `fable` | `^claude-<family>-(\d+)(?:-(\d+))?$` |
+| `gpt-astra`, `gpt-sol`, `gpt-terra`, `gpt-luna` | `^gpt-(\d+)(?:\.(\d+))?-<family>$` |
+
+Suffixed variants (`claude-opus-5-5-thinking`, `gpt-6.2-sol-mini`) never match.
+When two providers register the same newest model, the one earlier in
+`provider_preference` wins. An alias that matches nothing is not published and
+not routed, and a concrete model id is never treated as an alias. `aliases` in
+the advanced JSON adds or overrides an alias; an empty pattern switches one off:
+
+```json
+{"aliases": {"sol-stable": "^gpt-6\\.(1)-sol$", "fable": ""},
+ "provider_preference": ["claude", "codex"]}
+```
+
+An invalid pattern makes the configuration invalid, like malformed advanced
+JSON. Not to be confused with `model_aliases`, which maps a proxy id onto a
+models.dev entry for metadata.
+
 ## Configuration
 
 The plugin works with no configuration: enable it and every CLIProxyAPI API key
@@ -273,6 +354,10 @@ Leave `advanced` empty unless a URL, secret source, or cache TTL must differ:
 | `usage_ttl_seconds` | `120` |
 | `capabilities_ttl_seconds` | `300` |
 | `xai_client_version` | `1.0.13` (sent as `x-grok-client-version`) |
+| `pace_lookback_minutes` | `60` (quota history the burn rate is fitted over) |
+| `pace_min_minutes` | `15` (shortest history a `pace` is published for; capped at the lookback) |
+| `aliases` | built-in family aliases; adds, overrides, or (with `""`) disables one |
+| `provider_preference` | `["claude", "codex"]` (tie-break between providers for aliases) |
 
 ### Management UI
 
@@ -386,10 +471,12 @@ curl -H "Authorization: Bearer <api key>" \
 ```
 
 Produces `dist/pi-bridge-v<version>.so` for `linux/amd64`, built against SDK
-`github.com/router-for-me/CLIProxyAPI/v8` `v8.0.63`. The host checks the
+`github.com/router-for-me/CLIProxyAPI/v8` `v8.1.8`. The host checks the
 plugin ABI version (`1`) at `cliproxy_plugin_init` and rejects a plugin whose
 registration schema is newer than its own, so build against an SDK no newer
-than the running CLIProxyAPI image.
+than the running CLIProxyAPI image. The plugin pins registration schema `6`
+(management JSON passed through without HTML escaping) instead of taking the
+SDK's newest, so an SDK bump never changes how the host talks to it.
 
 For an arm64 CLIProxyAPI image, build with `PLATFORM=linux/arm64 ./build.sh`.
 Building for a platform other than the Docker host's needs QEMU/binfmt
