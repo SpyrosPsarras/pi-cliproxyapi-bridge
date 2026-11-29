@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/url"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 // fakeAffinity binds sessions to auth indexes per provider and records calls.
 type fakeAffinity struct {
 	bound map[string]string // provider + "|" + session -> auth index
+	mu    sync.Mutex
 	calls []pluginapi.HostAffinityLookupRequest
 }
 
@@ -21,7 +23,9 @@ func withAffinity(t *testing.T, bound map[string]string) *fakeAffinity {
 	fake := &fakeAffinity{bound: bound}
 	saved := affinityLookup
 	affinityLookup = func(req pluginapi.HostAffinityLookupRequest) (pluginapi.HostAffinityLookupResponse, error) {
+		fake.mu.Lock()
 		fake.calls = append(fake.calls, req)
+		fake.mu.Unlock()
 		if idx, ok := fake.bound[req.Provider+"|"+req.SessionID]; ok {
 			return pluginapi.HostAffinityLookupResponse{Status: pluginapi.HostAffinityStatusBound, AuthIndex: idx}, nil
 		}

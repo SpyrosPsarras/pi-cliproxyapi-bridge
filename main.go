@@ -528,27 +528,27 @@ func handleUsage(st *pluginState, client authenticatedClient, query url.Values, 
 		}
 	}
 
-	if cached, storedAt, ok := usageCache.get(cacheKey); ok {
-		return okEnvelope(rawJSONResponse(http.StatusOK,
-			shapeForContract(cached, contract, client, storedAt, ttl, extras), contract))
-	}
-
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	doc, err := buildUsage(ctx, cfg)
+	// Concurrent misses share one build; each caller then attaches its own
+	// client, session and pace below.
+	encoded, storedAt, err := usageCache.getOrBuild(ctx, cacheKey, ttl, func() ([]byte, error) {
+		doc, err := usageBuilder(ctx, cfg)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(doc)
+	})
 	if err != nil {
 		return okEnvelope(jsonResponse(http.StatusBadGateway, map[string]string{"error": "upstream usage is unavailable"}))
 	}
-
-	encoded, err := json.Marshal(doc)
-	if err != nil {
-		return nil, err
-	}
-	storedAt := usageCache.put(cacheKey, encoded, ttl)
 	return okEnvelope(rawJSONResponse(http.StatusOK,
 		shapeForContract(encoded, contract, client, storedAt, ttl, extras), contract))
 }
+
+// usageBuilder reads the upstream quota document; tests wrap it.
+var usageBuilder = buildUsage
 
 // usageExtras carries what contract v2 attaches per request, outside the
 // shared cache.
@@ -601,23 +601,19 @@ func handleWellKnown(st *pluginState, query url.Values, contract int) ([]byte, e
 	if isTruthy(query.Get("refresh")) {
 		usageCache.invalidate(cacheKey)
 	}
-	if cached, _, ok := usageCache.get(cacheKey); ok {
-		return okEnvelope(rawJSONResponse(http.StatusOK, shapeWellKnown(cfg, cached, contract), contract))
-	}
-
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	doc, err := buildDiscovery(ctx, cfg, cfg.publicBaseURL())
+	encoded, _, err := usageCache.getOrBuild(ctx, cacheKey, ttl, func() ([]byte, error) {
+		doc, err := buildDiscovery(ctx, cfg, cfg.publicBaseURL())
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(doc)
+	})
 	if err != nil {
 		return okEnvelope(jsonResponse(http.StatusBadGateway, map[string]string{"error": "upstream model list is unavailable"}))
 	}
-
-	encoded, err := json.Marshal(doc)
-	if err != nil {
-		return nil, err
-	}
-	usageCache.put(cacheKey, encoded, ttl)
 	return okEnvelope(rawJSONResponse(http.StatusOK, shapeWellKnown(cfg, encoded, contract), contract))
 }
 
