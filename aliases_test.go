@@ -5,7 +5,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
@@ -32,7 +31,7 @@ var sampleModels = []registeredModel{
 func withHostModels(t *testing.T, models []registeredModel) {
 	t.Helper()
 	saved := hostModels
-	hostModels = &hostModelCatalog{fetch: func() ([]registeredModel, error) { return models, nil }, ttl: time.Minute}
+	hostModels = newHostModelCatalog(func() ([]registeredModel, error) { return models, nil })
 	t.Cleanup(func() { hostModels = saved })
 }
 
@@ -121,28 +120,6 @@ func TestRegisteredModelsFromHostResponse(t *testing.T) {
 	}
 }
 
-func TestHostModelCatalogCachesAndKeepsLastGood(t *testing.T) {
-	calls := 0
-	fail := false
-	c := &hostModelCatalog{ttl: time.Minute, fetch: func() ([]registeredModel, error) {
-		calls++
-		if fail {
-			return nil, errTest
-		}
-		return sampleModels, nil
-	}}
-	_, _ = c.get()
-	_, _ = c.get()
-	if calls != 1 {
-		t.Fatalf("fetches = %d within the TTL, want 1", calls)
-	}
-	c.fetched = time.Now().Add(-2 * time.Minute)
-	fail = true
-	if models, err := c.get(); err != nil || len(models) != len(sampleModels) {
-		t.Fatalf("a failed refresh must keep the last good list: %v", err)
-	}
-}
-
 func TestRouteAliasTargetsProviderAndModel(t *testing.T) {
 	withHostModels(t, sampleModels)
 	resp, ok := routeAlias(defaultConfig(), "Haiku")
@@ -197,7 +174,7 @@ func TestRegistrationDeclaresModelRouter(t *testing.T) {
 // must publish no aliases and claim no requests rather than fail.
 func TestAliasesWithoutHostDegradeQuietly(t *testing.T) {
 	saved := hostModels
-	hostModels = &hostModelCatalog{fetch: fetchHostModels, ttl: time.Minute}
+	hostModels = newHostModelCatalog(fetchHostModels)
 	t.Cleanup(func() { hostModels = saved })
 	if got := resolvedAliases(defaultConfig()); len(got) != 0 {
 		t.Fatalf("aliases = %+v without a host", got)

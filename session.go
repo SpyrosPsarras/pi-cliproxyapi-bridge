@@ -79,8 +79,8 @@ func lookupSession(cfg pluginConfig, sessionID, model, provider string) *session
 // providersForModel lists the providers registering a model id, in
 // preference order.
 func providersForModel(cfg pluginConfig, model string) []string {
-	models, err := hostModels.get()
-	if err != nil {
+	models, ok := hostModels.get()
+	if !ok {
 		return nil
 	}
 	var out []string

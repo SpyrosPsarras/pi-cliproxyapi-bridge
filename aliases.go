@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
@@ -125,34 +126,142 @@ func compareVersions(a, b []int) int {
 	return 0
 }
 
-// hostModelCatalog caches host.auth.models so routing never waits on the host
-// more than once a minute.
-type hostModelCatalog struct {
-	mu      sync.Mutex
-	models  []registeredModel
+// Catalog freshness. Routing must never queue behind the host: in v8.1.8
+// host.auth.models enumerates credentials synchronously and cannot be
+// cancelled once called.
+const (
+	// catalogFreshFor is how long a snapshot is used without refreshing.
+	catalogFreshFor = time.Minute
+	// catalogMaxAge bounds staleness: past it a snapshot is never used, so
+	// a retired model stops being routed or published at most this long
+	// after the host stops listing it, even while refreshes keep failing.
+	catalogMaxAge = 5 * time.Minute
+	// catalogRetryAfter is the pause after a failed refresh before another
+	// is attempted.
+	catalogRetryAfter = 10 * time.Second
+	// catalogColdWait is how long a caller with no usable snapshot waits for
+	// the refresh it triggered before passing the request through.
+	catalogColdWait = time.Second
+)
+
+type catalogSnapshot struct {
+	models []registeredModel
+	// fetched is when the fetch that produced the snapshot started.
 	fetched time.Time
-	fetch   func() ([]registeredModel, error)
-	ttl     time.Duration
 }
 
-func (c *hostModelCatalog) get() ([]registeredModel, error) {
+// hostModelCatalog caches host.auth.models. Readers load the snapshot
+// atomically and never wait on a refresh while a usable one exists: a
+// snapshot past catalogFreshFor is still served while one background
+// refresh replaces it. With no snapshot younger than catalogMaxAge a caller
+// waits at most coldWait for that refresh and otherwise gets nothing, which
+// leaves an alias request to the next router instead of a guessed target.
+// At most one refresh runs at a time, and a failure is not retried before
+// retryAfter.
+type hostModelCatalog struct {
+	fetch func() ([]registeredModel, error)
+	// now is the clock; nil means time.Now.
+	now func() time.Time
+
+	freshFor, maxAge, retryAfter, coldWait time.Duration
+
+	snap atomic.Pointer[catalogSnapshot]
+
+	mu       sync.Mutex
+	inflight chan struct{} // closed when the running refresh ends; nil when none runs
+	retryAt  time.Time
+}
+
+func newHostModelCatalog(fetch func() ([]registeredModel, error)) *hostModelCatalog {
+	return &hostModelCatalog{
+		fetch:      fetch,
+		freshFor:   catalogFreshFor,
+		maxAge:     catalogMaxAge,
+		retryAfter: catalogRetryAfter,
+		coldWait:   catalogColdWait,
+	}
+}
+
+func (c *hostModelCatalog) clock() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
+}
+
+// get returns the current model list, or false when no snapshot is usable.
+func (c *hostModelCatalog) get() ([]registeredModel, bool) {
+	now := c.clock()
+	if s := c.snap.Load(); s != nil {
+		age := now.Sub(s.fetched)
+		if age < c.freshFor {
+			return s.models, true
+		}
+		if age < c.maxAge {
+			c.startRefresh(now)
+			return s.models, true
+		}
+	}
+	done := c.startRefresh(now)
+	if done == nil {
+		return nil, false // a recent failure is backing off
+	}
+	timer := time.NewTimer(c.coldWait)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+		return nil, false
+	}
+	if s := c.snap.Load(); s != nil && c.clock().Sub(s.fetched) < c.maxAge {
+		return s.models, true
+	}
+	return nil, false
+}
+
+// startRefresh starts a background refresh unless one is running or a
+// failure is backing off, and returns the channel of the running refresh.
+func (c *hostModelCatalog) startRefresh(now time.Time) chan struct{} {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.models != nil && time.Since(c.fetched) < c.ttl {
-		return c.models, nil
+	if c.inflight != nil {
+		return c.inflight
 	}
-	models, err := c.fetch()
-	if err != nil {
-		if c.models != nil {
-			return c.models, nil // keep serving the last good list
-		}
-		return nil, err
+	if now.Before(c.retryAt) {
+		return nil
 	}
-	c.models, c.fetched = models, time.Now()
-	return models, nil
+	done := make(chan struct{})
+	c.inflight = done
+	go c.refresh(done)
+	return done
 }
 
-var hostModels = &hostModelCatalog{fetch: fetchHostModels, ttl: time.Minute}
+func (c *hostModelCatalog) refresh(done chan struct{}) {
+	started := c.clock()
+	var models []registeredModel
+	var err error
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				err = fmt.Errorf("host.auth.models: recovered from panic: %v", r)
+			}
+		}()
+		models, err = c.fetch()
+	}()
+
+	c.mu.Lock()
+	if err == nil {
+		c.snap.Store(&catalogSnapshot{models: models, fetched: started})
+		c.retryAt = time.Time{}
+	} else {
+		c.retryAt = c.clock().Add(c.retryAfter)
+	}
+	c.inflight = nil
+	c.mu.Unlock()
+	close(done)
+}
+
+var hostModels = newHostModelCatalog(fetchHostModels)
 
 func fetchHostModels() ([]registeredModel, error) {
 	raw, err := callHost(pluginabi.MethodHostAuthModels, pluginapi.HostAuthModelsRequest{})
@@ -200,8 +309,8 @@ func resolveFamilyAlias(cfg pluginConfig, requested string) (registeredModel, bo
 	if !ok {
 		return registeredModel{}, false
 	}
-	models, err := hostModels.get()
-	if err != nil {
+	models, ok := hostModels.get()
+	if !ok {
 		return registeredModel{}, false
 	}
 	return resolveAlias(alias, models, cfg.advanced.ProviderPreference)
@@ -217,8 +326,8 @@ type publishedAlias struct {
 // resolvedAliases lists every alias that currently resolves, sorted by name.
 // An unavailable model list publishes none rather than failing the catalogue.
 func resolvedAliases(cfg pluginConfig) []publishedAlias {
-	models, err := hostModels.get()
-	if err != nil {
+	models, ok := hostModels.get()
+	if !ok {
 		return nil
 	}
 	var out []publishedAlias
