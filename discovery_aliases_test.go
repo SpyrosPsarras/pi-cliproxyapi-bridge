@@ -55,7 +55,7 @@ func TestWellKnownAliasesFollowTheRouterWhileTheCacheIsWarm(t *testing.T) {
 		t.Fatalf("v1 changed:\n%s", v1)
 	}
 
-	if v2 := serveWellKnown(t, st, contractLatest); !strings.Contains(string(v2), `{"alias":"opus","model":"claude-opus-5-5","provider":"claude"}`) {
+	if v2 := serveWellKnown(t, st, contractLatest); !strings.Contains(string(v2), `{"alias":"opus","model":"claude-opus-5-5","provider":"claude","pattern":"^claude-opus-(\\d+)(?:-(\\d+))?$"}`) {
 		t.Fatalf("v2 lacks the current opus resolution: %s", v2)
 	}
 

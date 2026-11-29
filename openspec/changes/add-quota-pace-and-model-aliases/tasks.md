@@ -30,4 +30,4 @@
 
 - [ ] 6.1 Read `priority` and `weight` per auth file and `routing.strategy` from host config; publish `priority`, `weight`, `routing {active, share}` per account and `routing {strategy}` per document (v2 only); tests for the three scenarios and v1 byte-identity.
 - [ ] 6.2 Track `lastServed` per (client key, session) from usage records with the 4096 / 24 h bounds; publish in `session.lastServed`; tests for fallback account, other-key isolation and eviction.
-- [ ] 6.3 Publish `pattern` on every alias entry; test.
+- [x] 6.3 Publish `pattern` on every alias entry; test.

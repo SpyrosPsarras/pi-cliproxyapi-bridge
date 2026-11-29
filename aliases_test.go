@@ -198,7 +198,7 @@ func TestResolvedAliasesListsOnlyResolvingAliases(t *testing.T) {
 		t.Fatal("fable published although nothing resolves it")
 	}
 	raw, _ := json.Marshal(byAlias["opus"])
-	if string(raw) != `{"alias":"opus","model":"claude-opus-5-5","provider":"claude"}` {
+	if string(raw) != `{"alias":"opus","model":"claude-opus-5-5","provider":"claude","pattern":"^claude-opus-(\\d+)(?:-(\\d+))?$"}` {
 		t.Fatalf("opus entry = %s", raw)
 	}
 	for i := 1; i < len(got); i++ {
@@ -234,7 +234,30 @@ func TestWellKnownAliasesAreV2Only(t *testing.T) {
 	}
 
 	if !strings.Contains(string(shapeWellKnown(defaultConfig(), without, contractLatest)),
-		`{"alias":"opus","model":"claude-opus-5-5","provider":"claude"}`) {
+		`{"alias":"opus","model":"claude-opus-5-5","provider":"claude","pattern":"^claude-opus-(\\d+)(?:-(\\d+))?$"}`) {
 		t.Fatal("v2 lost the opus resolution")
+	}
+}
+
+// ---- 6.3 published pattern ----
+
+func TestPublishedAliasCarriesItsPattern(t *testing.T) {
+	withHostModels(t, sampleModels)
+	var opus *publishedAlias
+	for _, a := range resolvedAliases(defaultConfig()) {
+		if a.Alias == "opus" {
+			a := a
+			opus = &a
+		}
+	}
+	if opus == nil {
+		t.Fatal("opus is not published")
+	}
+	if opus.Pattern != `^claude-opus-(\d+)(?:-(\d+))?$` {
+		t.Fatalf("pattern = %q", opus.Pattern)
+	}
+	raw, _ := json.Marshal(opus)
+	if !strings.Contains(string(raw), `"pattern":"^claude-opus-(\\d+)(?:-(\\d+))?$"`) {
+		t.Fatalf("encoded entry = %s", raw)
 	}
 }

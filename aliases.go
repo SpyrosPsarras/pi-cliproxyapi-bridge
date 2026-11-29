@@ -367,6 +367,9 @@ type publishedAlias struct {
 	Alias    string `json:"alias"`
 	Model    string `json:"model"`
 	Provider string `json:"provider"`
+	// Pattern is the regular expression the alias resolves with, so a client
+	// can tell which concrete models belong to the alias family.
+	Pattern string `json:"pattern"`
 }
 
 // resolvedAliases lists every alias that currently resolves, sorted by name.
@@ -379,7 +382,7 @@ func resolvedAliases(cfg pluginConfig) []publishedAlias {
 	var out []publishedAlias
 	for name, alias := range cfg.familyAliases {
 		if target, ok := eligibleAlias(cfg, name, alias, models); ok {
-			out = append(out, publishedAlias{Alias: name, Model: target.id, Provider: target.provider})
+			out = append(out, publishedAlias{Alias: name, Model: target.id, Provider: target.provider, Pattern: alias.pattern.String()})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Alias < out[j].Alias })
