@@ -52,3 +52,29 @@ When the `usage` request carries `session=<id>` and `model=<model>` query parame
 #### Scenario: Shared cache stays shared
 - **WHEN** two clients with different session ids request usage within the cache TTL
 - **THEN** upstream quota is fetched once and only the `session` field differs between the two responses
+
+### Requirement: Usage reports routing priority, weight and the active routing tier
+For contract v2 every account SHALL carry `priority` (integer, 0 when unset), `weight` (integer, 1 when unset) and `routing: {active, share}`. Per provider, the active tier SHALL be the available accounts (not disabled, not unavailable, not in cooldown) with the highest priority; `active` SHALL be true exactly for them, and `share` SHALL be each active account's expected fraction of new requests: `weight / sum(weights)` under `weighted-round-robin`, `1/n` under `round-robin`, and 1 for the first account under `fill-first`. The document SHALL carry `routing: {strategy}` read from the host configuration (default `round-robin`).
+
+#### Scenario: Higher priority wins
+- **WHEN** codex accounts A (priority 100) and B (priority 50) are both available
+- **THEN** A has `routing.active = true, share = 1` and B has `routing.active = false, share = 0`
+
+#### Scenario: Top account unavailable
+- **WHEN** account A (priority 100) is in cooldown and B (priority 50) is available
+- **THEN** B is the active tier with `share = 1`
+
+#### Scenario: Weighted tie
+- **WHEN** strategy is `weighted-round-robin` and two priority-100 accounts have weights 3 and 1
+- **THEN** their shares are 0.75 and 0.25
+
+### Requirement: Usage reports the account that last served the session
+The bridge SHALL remember, from host usage records, the `(authIndex, provider, model, time)` of the latest request per `(client key, session id)`, bounded to the most recent 4096 sessions and 24 hours. When the `usage` request carries `session`, contract v2 SHALL include `session.lastServed: {authIndex, provider, at}` if known for that key, in addition to the affinity lookup result.
+
+#### Scenario: Session served by a fallback account
+- **WHEN** a session's last request was served by account B because A was in cooldown
+- **THEN** that client's usage document has `session.lastServed.authIndex = B`
+
+#### Scenario: Another key asks
+- **WHEN** a different client key requests usage for the same session id
+- **THEN** no `lastServed` is returned

@@ -25,3 +25,9 @@
 - [ ] 5.2 Load test in a throwaway container on the production host next to anthropic-rewrite 0.4.0 and decision 0.1.0: plugins registered, usage v2 shows `pace` after 15 minutes, `haiku` chat request served by `claude-haiku-5-5`.
 - [ ] 5.3 Deploy `pi-bridge-v0.11.0.so` with `store.version` and an auto-rollback restart; confirm health, all three plugins registered, Pi quota still shown.
 - [ ] 5.4 In `abix5/cpa-decision`: remove the alias feature, release 0.2.0, deploy the same way; confirm `haiku` still resolves (now via pi-bridge).
+
+## 6. Routing account (owner request, round 2)
+
+- [ ] 6.1 Read `priority` and `weight` per auth file and `routing.strategy` from host config; publish `priority`, `weight`, `routing {active, share}` per account and `routing {strategy}` per document (v2 only); tests for the three scenarios and v1 byte-identity.
+- [ ] 6.2 Track `lastServed` per (client key, session) from usage records with the 4096 / 24 h bounds; publish in `session.lastServed`; tests for fallback account, other-key isolation and eviction.
+- [ ] 6.3 Publish `pattern` on every alias entry; test.

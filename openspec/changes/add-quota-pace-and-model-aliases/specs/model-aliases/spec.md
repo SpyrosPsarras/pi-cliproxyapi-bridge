@@ -58,3 +58,10 @@ The bridge SHALL register a model router that, for a requested model equal (case
 #### Scenario: Concrete id passes through
 - **WHEN** a client sends `model: "claude-opus-5-5"`
 - **THEN** the router does not handle the request
+
+### Requirement: Published aliases carry their pattern
+Each entry in the `well-known` v2 `aliases` list SHALL include `pattern`, the anchored regular expression used for resolution, so clients can tell which concrete models belong to the alias family.
+
+#### Scenario: Pattern published
+- **WHEN** `opus` resolves with its built-in pattern
+- **THEN** its entry contains `"pattern": "^claude-opus-(\\d+)(?:-(\\d+))?$"`
