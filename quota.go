@@ -69,6 +69,9 @@ type usageAccount struct {
 	Priority *int            `json:"priority,omitempty"`
 	Weight   *int64          `json:"weight,omitempty"`
 	Routing  *accountRouting `json:"routing,omitempty"`
+	// Tokens is cumulative total tokens per model since plugin load, attached
+	// at serve time for contract v2 only, like Priority, Weight and Routing.
+	Tokens map[string]int64 `json:"tokens,omitempty"`
 }
 
 type quotaGroup struct {

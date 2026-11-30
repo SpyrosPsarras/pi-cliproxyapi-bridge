@@ -587,7 +587,7 @@ func shapeForContract(encoded []byte, contract int, client authenticatedClient, 
 		return encoded
 	}
 	doc.Client = &clientIdentity{KeyHint: client.KeyHint}
-	doc.Models = tokenModelSnapshot()
+	doc.Models = tokenModelSnapshot(doc.Accounts)
 	doc.Cache = &cacheInfo{
 		UpdatedAt: storedAt.UTC().Format(time.RFC3339),
 		Stale:     false,

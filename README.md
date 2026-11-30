@@ -113,6 +113,10 @@ section (`keyHint`).
 two snapshots to get usage over a period, the same way it diffs request counters.
 The field is left out until the first record arrives.
 
+Each account on v2 also carries `tokens`: model id to cumulative `total` tokens
+for that credential since plugin load, counted the same way as `models`. The
+field is left out until the account has token usage.
+
 `usage` on v2 adds a `pace` object to every quota group with enough history:
 
 ```json
