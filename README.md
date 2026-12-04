@@ -106,9 +106,14 @@ section (`keyHint`).
 
 `usage` on v2 also carries `models`: per-provider, per-model token totals
 (`input`, `output`, `reasoning`, `cached`, `total`) collected from the proxy's
-`usage.handle` records. The totals count up from plugin load, so a client diffs
-two snapshots to get usage over a period, the same way it diffs request counters.
+`usage.handle` records. The totals only count up, so a client diffs two
+snapshots to get usage over a period, the same way it diffs request counters.
 The field is left out until the first record arrives.
+
+The plugin saves `models` and the per-account `tokens` to
+`plugins/pi-bridge-data/tokens.json`, relative to the proxy's working directory,
+every second while they change and again on shutdown. It loads the file on
+start, so the totals survive a restart. A crash loses at most the last second.
 
 Each account on v2 also carries `lastModel`: the model id of the newest request
 that credential served, the same id `models` uses (for example `gpt-5.5`). It is
@@ -117,8 +122,8 @@ read when the document is built, so it is cached with that snapshot's
 out until the credential serves one.
 
 Each account on v2 also carries `tokens`: an object mapping model ids to
-cumulative token totals since plugin load, using the same counting rules as
-`models`. The field is left out until the account has token usage.
+cumulative token totals per model, using the same counting rules and the same
+saved file as `models`. The field is left out until the account has token usage.
 
 Every response echoes `X-Pi-Contract` and `X-Pi-Contract-Latest`, so a client
 can detect that a newer contract exists and warn without parsing the body.
