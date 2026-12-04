@@ -29,7 +29,8 @@ type tokenKey struct {
 	model    string
 }
 
-// modelTokenUsage is one model's cumulative token counters since plugin load.
+// modelTokenUsage is one model's cumulative token counters. tokenstore.go
+// saves them, so they survive a restart.
 // Totals are cumulative on purpose: clients diff successive snapshots the same
 // way they already diff the request counters.
 type modelTokenUsage struct {
@@ -63,6 +64,7 @@ func recordTokenUsage(rec usageRecord) {
 		tokenStats[key] = entry
 	}
 
+	tokenStatsDirty = true
 	d := rec.Detail
 	entry.Input += d.InputTokens
 	entry.Output += d.OutputTokens

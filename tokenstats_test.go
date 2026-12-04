@@ -12,6 +12,7 @@ func resetTokenStats() {
 	defer tokenStatsMu.Unlock()
 	tokenStats = map[tokenKey]*modelTokenUsage{}
 	accountTokenStats = map[string]map[string]int64{}
+	tokenStatsDirty = false
 }
 
 func TestRecordTokenUsageAccumulatesPerModel(t *testing.T) {

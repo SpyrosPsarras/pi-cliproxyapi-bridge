@@ -60,7 +60,7 @@ import (
 
 const (
 	pluginName    = "pi-bridge"
-	pluginVersion = "0.12.0"
+	pluginVersion = "0.13.0"
 
 	routePanel        = "/panel"
 	routeCapabilities = "/capabilities"
@@ -180,11 +180,12 @@ func cliproxyPluginFree(ptr unsafe.Pointer, length C.size_t) {
 }
 
 //export cliproxyPluginShutdown
-func cliproxyPluginShutdown() {}
+func cliproxyPluginShutdown() { stopTokenPersistence() }
 
 func handleMethod(method string, request []byte) ([]byte, error) {
 	switch method {
 	case pluginabi.MethodPluginRegister, pluginabi.MethodPluginReconfigure:
+		startTokenPersistence()
 		applyLifecycleConfig(request)
 		return okEnvelope(pluginRegistration())
 
